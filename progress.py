@@ -17,8 +17,8 @@ from helpers import format_duration
 
 UPDATE_INTERVAL = 10          # seconds — Telegram flood-wait se bachne ke liye itna safe hai
 BAR_LENGTH = 12
-FILLED_CHAR = "▰"
-EMPTY_CHAR = "▱"
+FILLED_CHAR = "━"
+EMPTY_CHAR = "─"
 MAX_EDIT_FAILURES = 3         # itni baar edit fail hone par task khud band ho jaata hai
 
 # chat_id -> {"start": monotonic ts, "paused_at": ts|None, "paused_total": float, "video_id": str}
@@ -123,7 +123,10 @@ def start_updater(chat_id: int, message, caption_fn, markup_fn, video_id: str, t
                 el = min(elapsed(chat_id), total_sec)
                 try:
                     text = f"{caption_fn()}\n\n{render_bar(el, total_sec)}"
-                    await message.edit_caption(text, reply_markup=markup_fn())
+                    if message.photo or message.video or message.animation:
+                        await message.edit_caption(text, reply_markup=markup_fn())
+                    else:
+                        await message.edit_text(text, reply_markup=markup_fn(), disable_web_page_preview=True)
                     failures = 0
                 except Exception as e:
                     if "MESSAGE_NOT_MODIFIED" in str(e):

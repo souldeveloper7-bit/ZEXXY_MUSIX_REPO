@@ -5,7 +5,34 @@ restart ke baad dobara se join karni padegi.
 """
 
 # chat_id -> list of track dicts: {video_id, title, duration, thumbnail, requested_by, stream_url}
+import os
+
 _queues: dict[int, list] = {}
+_video_chats: set[int] = set()
+
+
+def reserve_video(chat_id):
+    if chat_id in _video_chats or len(_video_chats) >= 2:
+        return False
+    _video_chats.add(chat_id)
+    return True
+
+
+def release_video(chat_id):
+    _video_chats.discard(chat_id)
+
+
+def dispose(track):
+    if not track:
+        return
+    path = track.pop('local_path', None)
+    if path:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    if 'video_chat_id' in track:
+        release_video(track['video_chat_id'])
 
 # chat_id -> currently playing track dict (ya None)
 _now_playing: dict[int, dict] = {}
@@ -34,6 +61,9 @@ def pop_next(chat_id: int):
 
 
 def set_now_playing(chat_id: int, track):
+    previous = _now_playing.get(chat_id)
+    if previous is not track:
+        dispose(previous)
     if track is None:
         _now_playing.pop(chat_id, None)
         _state.pop(chat_id, None)
@@ -59,6 +89,7 @@ def get_state(chat_id: int) -> str:
 
 
 def clear(chat_id: int):
-    _queues.pop(chat_id, None)
-    _now_playing.pop(chat_id, None)
+    for track in _queues.pop(chat_id, []):
+        dispose(track)
+    dispose(_now_playing.pop(chat_id, None))
     _state.pop(chat_id, None)

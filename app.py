@@ -57,7 +57,13 @@ async def register_bot_commands():
         await bot.set_bot_commands(
             [
                 BotCommand("start", "Bot ko start karo"),
-                BotCommand("play", "Gaana bajao"),
+                BotCommand("play", "Play audio"),
+                BotCommand("vplay", "Reply to a video (admin)"),
+                BotCommand("queue", "View upcoming tracks"),
+                BotCommand("shuffle", "Shuffle queue"),
+                BotCommand("remove", "Remove queued track"),
+                BotCommand("nowplaying", "Current track"),
+                BotCommand("help", "Music studio commands"),
                 BotCommand("skip", "Agla gaana"),
                 BotCommand("pause", "Pause karo"),
                 BotCommand("resume", "Resume karo"),

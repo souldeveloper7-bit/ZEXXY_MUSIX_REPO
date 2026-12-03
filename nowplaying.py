@@ -1,115 +1,95 @@
-"""
-Video ke thumbnail ke upar ek chhota music-player jaisa overlay banata hai
-(title + progress bar) — screenshot mein dikhne wale "now playing" card jaisa.
-Yeh sirf ek static image hai; asli controls neeche wale inline buttons hain.
-"""
-
+"""Adaptive, bounded Now Playing artwork; no fake progress in the static image."""
 import io
+import asyncio
 import aiohttp
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
-
+from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageFilter
 from clients import LOGGER
 
-FONT_PATHS = [
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-]
+FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans"
+Image.MAX_IMAGE_PIXELS = 12_000_000
 
+def font(size, bold=False):
+    try:
+        return ImageFont.truetype(FONT + ("-Bold.ttf" if bold else ".ttf"), size)
+    except OSError:
+        return ImageFont.load_default()
 
-def _load_font(size: int):
-    for path in FONT_PATHS:
-        try:
-            return ImageFont.truetype(path, size)
-        except Exception:
-            continue
-    return ImageFont.load_default()
-
-
-async def _download_image(url: str) -> "Image.Image | None":
-    if not url:
+async def thumbnail(url):
+    if not url or not url.startswith("https://"):
         return None
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
+            async with session.get(url, allow_redirects=False) as resp:
                 if resp.status != 200:
                     return None
-                data = await resp.read()
-        return Image.open(io.BytesIO(data)).convert("RGB")
-    except Exception as e:
-        LOGGER.warning(f"Thumbnail download fail: {e}")
+                data = bytearray()
+                async for chunk in resp.content.iter_chunked(65536):
+                    data.extend(chunk)
+                    if len(data) > 3_000_000:
+                        return None
+        with Image.open(io.BytesIO(data)) as im:
+            im.thumbnail((800, 800))
+            return im.convert("RGB")
+    except Exception:
         return None
 
-
-async def generate_now_playing_card(thumbnail_url: str, title: str, duration_str: str) -> "io.BytesIO | None":
-    """Returns a BytesIO PNG buffer, ya None agar generate nahi ho paaya (fallback ke liye)."""
-    base = await _download_image(thumbnail_url)
-    if base is None:
-        return None
-
-    try:
-        W, H = 900, 500
-        # background: blurred + darkened thumbnail, full bleed
-        bg = base.resize((W, H)).filter(ImageFilter.GaussianBlur(8))
-        overlay = Image.new("RGB", (W, H), (0, 0, 0))
-        bg = Image.blend(bg, overlay, 0.35)
-
-        # foreground: sharp thumbnail card, centered
-        card_w, card_h = 620, 300
-        fg = base.copy()
-        fw, fh = fg.size
-        target_ratio = card_w / card_h
-        src_ratio = fw / fh
-        if src_ratio > target_ratio:
-            new_w = int(fh * target_ratio)
-            x0 = (fw - new_w) // 2
-            fg = fg.crop((x0, 0, x0 + new_w, fh))
+def render(base, title, duration):
+    canvas = Image.new("RGB", (900, 480), "#101019")
+    if base:
+        bg = ImageOps.fit(base, canvas.size).filter(ImageFilter.GaussianBlur(32))
+        canvas = Image.blend(canvas, bg, .23)
+        accent = tuple(max(90, c) for c in base.resize((1, 1)).getpixel((0, 0)))
+    else:
+        accent = (172, 133, 255)
+    d = ImageDraw.Draw(canvas)
+    d.rounded_rectangle((36, 36, 864, 444), radius=30, outline=accent, width=2)
+    d.text((64, 62), "ZEXXY / NEXT GEN", font=font(23, True), fill=accent)
+    if base:
+        art = ImageOps.fit(base, (278, 278))
+        mask = Image.new("L", art.size, 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, 277, 277), radius=24, fill=255)
+        canvas.paste(art, (64, 119), mask)
+    else:
+        d.rounded_rectangle((64, 119, 342, 397), radius=24, fill="#26213b")
+        for r in (100, 76, 50, 23):
+            d.ellipse((203-r, 258-r, 203+r, 258+r), outline=accent, width=2)
+    d.text((377, 131), "NOW STREAMING", font=font(21, True), fill=accent)
+    f = font(33, True)
+    words = str(title or "Untitled").split()
+    lines = []
+    line = ""
+    for word in words:
+        candidate = (line + " " + word).strip()
+        if d.textlength(candidate, font=f) > 420:
+            if line:
+                lines.append(line)
+            line = word
         else:
-            new_h = int(fw / target_ratio)
-            y0 = (fh - new_h) // 2
-            fg = fg.crop((0, y0, fw, y0 + new_h))
-        fg = fg.resize((card_w, card_h))
+            line = candidate
+    if line:
+        lines.append(line)
+    if not lines:
+        lines = ["Untitled"]
+    for i, item in enumerate(lines[:3]):
+        while len(item) > 1 and d.textlength(item + "…", font=f) > 420:
+            item = item[:-1]
+        if i == 2 and len(lines) > 3:
+            item += "…"
+        d.text((377, 173+i*43), item, font=f, fill="#ffffff")
+    d.text((377, 315), "DURATION  " + str(duration or "LIVE")[:20], font=font(23), fill="#d1cedc")
+    for i, h in enumerate((12,22,38,24,48,32,17,35,47,26,14,24,39,28,18)):
+        x=377+i*17
+        d.rounded_rectangle((x,378-h//2,x+7,378+h//2), radius=3, fill=accent)
+    buf=io.BytesIO()
+    buf.name="zexxy-now-playing.png"
+    canvas.save(buf, format="PNG")
+    buf.seek(0)
+    return buf
 
-        card_x, card_y = (W - card_w) // 2, 40
-        bg.paste(fg, (card_x, card_y))
-
-        draw = ImageDraw.Draw(bg, "RGBA")
-
-        # rounded border around thumbnail card
-        draw.rectangle(
-            [card_x, card_y, card_x + card_w, card_y + card_h],
-            outline=(255, 255, 255, 180), width=3,
-        )
-
-        # bottom info panel
-        panel_y = card_y + card_h + 20
-        title_font = _load_font(28)
-        small_font = _load_font(18)
-
-        display_title = title if len(title) <= 45 else title[:42] + "..."
-        draw.text((card_x, panel_y), display_title, font=title_font, fill=(255, 255, 255, 255))
-
-        # progress bar
-        bar_y = panel_y + 55
-        bar_x0, bar_x1 = card_x, card_x + card_w
-        draw.line([(bar_x0, bar_y), (bar_x1, bar_y)], fill=(255, 255, 255, 90), width=6)
-        draw.ellipse([bar_x0 - 6, bar_y - 6, bar_x0 + 6, bar_y + 6], fill=(255, 60, 60, 255))
-
-        draw.text((bar_x0, bar_y + 15), "00:00", font=small_font, fill=(230, 230, 230, 255))
-        dur_text = str(duration_str) if duration_str else "??:??"
-        dw = draw.textlength(dur_text, font=small_font)
-        draw.text((bar_x1 - dw, bar_y + 15), dur_text, font=small_font, fill=(230, 230, 230, 255))
-
-        # simple control glyphs (decorative only)
-        controls = "⏮   ⏯   ⏭   🔁"
-        cf = _load_font(30)
-        cw = draw.textlength(controls, font=cf)
-        draw.text(((W - cw) / 2, bar_y + 50), controls, font=cf, fill=(255, 255, 255, 255))
-
-        buf = io.BytesIO()
-        buf.name = "now_playing.png"
-        bg.save(buf, format="PNG")
-        buf.seek(0)
-        return buf
-    except Exception as e:
-        LOGGER.warning(f"Now playing card generation fail: {e}")
+async def generate_now_playing_card(thumbnail_url, title, duration_str):
+    try:
+        base = await thumbnail(thumbnail_url)
+        return await asyncio.to_thread(render, base, title, duration_str)
+    except Exception:
+        LOGGER.exception("Player artwork failed")
         return None
