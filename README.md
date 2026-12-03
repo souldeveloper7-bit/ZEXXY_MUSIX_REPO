@@ -56,3 +56,13 @@ karta hai, normal messages nahi padhta). Ab `app.py` startup par ek baar
 `assistant.get_dialogs()` chala kar sab groups/channels ka peer cache kar
 leta hai, aur agar phir bhi kabhi yeh error aaye to play.py automatically
 dialogs refresh karke ek baar retry karta hai.
+
+
+## Next Gen preview
+This branch preserves the existing audio source and owner commands.
+- Modern adaptive artwork, reorganized controls, text progress fallback.
+- /queue, /shuffle, /remove, /nowplaying, /help.
+- /vplay: group administrator replies to a Telegram video they are authorized to share. Max 20 MB, 10 minutes, two concurrent video sessions per process. Start with an empty player.
+- Existing music provider is audio-only; video search by name is not included.
+- No new paid service. Actual VC tests require the existing Telegram credentials and an active test group. Use only media you have permission to stream.
+- Run offline tests: python -m unittest discover -s tests -v
