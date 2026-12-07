@@ -9,6 +9,26 @@ import os
 
 _queues: dict[int, list] = {}
 _video_chats: set[int] = set()
+_loop: set[int] = set()
+
+
+def is_looping(chat_id):
+    return chat_id in _loop
+
+
+def toggle_loop(chat_id):
+    if chat_id in _loop:
+        _loop.remove(chat_id)
+        return False
+    _loop.add(chat_id)
+    return True
+
+
+def move(chat_id, old, new):
+    items = get_queue(chat_id)
+    if not 1 <= old <= len(items) or not 1 <= new <= len(items):
+        raise IndexError('Invalid position')
+    items.insert(new - 1, items.pop(old - 1))
 
 
 def reserve_video(chat_id):
@@ -89,6 +109,7 @@ def get_state(chat_id: int) -> str:
 
 
 def clear(chat_id: int):
+    _loop.discard(chat_id)
     for track in _queues.pop(chat_id, []):
         dispose(track)
     dispose(_now_playing.pop(chat_id, None))

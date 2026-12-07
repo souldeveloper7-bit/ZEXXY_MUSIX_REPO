@@ -33,3 +33,15 @@ class QueueTests(unittest.TestCase):
         q.clear(101)
         self.assertFalse(os.path.exists(path))
         self.assertTrue(q.reserve_video(101))
+
+    def test_move_and_loop(self):
+        q.push(101, {"id": "a"})
+        q.push(101, {"id": "b"})
+        q.move(101, 2, 1)
+        self.assertEqual(q.pop_next(101)["id"], "b")
+        with self.assertRaises(IndexError):
+            q.move(101, 0, 1)
+        self.assertTrue(q.toggle_loop(101))
+        self.assertFalse(q.is_looping(102))
+        q.clear(101)
+        self.assertFalse(q.is_looping(101))

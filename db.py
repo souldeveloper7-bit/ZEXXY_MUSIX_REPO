@@ -155,3 +155,30 @@ async def get_autoplay(chat_id: int) -> bool:
     except Exception as e:
         LOGGER.warning(f"get_autoplay DB error: {e}")
         return False
+
+
+favourites_col = db["favourites"]
+
+async def set_autoplay_strict(chat_id: int, value: bool):
+    await settings_col.update_one(
+        {"_id": f"{AUTOPLAY_KEY}:{chat_id}"},
+        {"$set": {"enabled": bool(value)}}, upsert=True
+    )
+
+async def save_favourite(user_id: int, track: dict):
+    item = {"id": str(track["id"])[:120], "title": str(track["title"])[:200]}
+    await favourites_col.update_one(
+        {"_id": user_id},
+        [{"$set": {"tracks": {"$slice": [{"$concatArrays": [
+            {"$filter": {"input": {"$ifNull": ["$tracks", []]}, "as": "t",
+                         "cond": {"$ne": ["$$t.id", {"$literal": item["id"]}]}}},
+            {"$literal": [item]}]}, -100]}}}],
+        upsert=True
+    )
+
+async def get_favourites(user_id: int):
+    doc = await favourites_col.find_one({"_id": user_id})
+    return list(reversed(doc.get("tracks", []))) if doc else []
+
+async def clear_favourites(user_id: int):
+    await favourites_col.delete_one({"_id": user_id})

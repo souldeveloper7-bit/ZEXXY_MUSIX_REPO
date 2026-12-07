@@ -24,7 +24,7 @@ import music_queue as q
 import progress
 import botstate
 from clients import bot, assistant, call_py, LOGGER, START_TIME
-from youtube import search_track, get_stream_url
+from youtube import search_track, get_stream_url, get_related_track, search_tracks
 from helpers import (
     smallcaps_title,
     random_processing_text,
@@ -44,6 +44,10 @@ from assistant_join import ensure_assistant_in_chat
 _chat_locks = {}
 _active_cards = {}
 _video_slots = asyncio.Semaphore(2)
+_recent = {}
+_request_times = {}
+_sleep_tasks = {}
+
 
 
 def _serialized(fn):
@@ -230,6 +234,7 @@ def _controls_keyboard():
         [_btn("↻ Replay", callback_data="m_replay"),
          _btn("☷ Queue", callback_data="m_queue"),
          _btn("⇄ Shuffle", callback_data="m_shuffle")],
+        [_btn("♡ Save", callback_data="m_save"), _btn("⟳ Loop", callback_data="m_loop")],
         [_btn("■ Stop", callback_data="m_stop", style="danger"),
          _btn("× Close", callback_data="m_close")]
     ])
@@ -313,7 +318,10 @@ HELP_TEXT = (
     "/shuffle — shuffle queue\n"
     "/remove 2 — remove second queued track\n"
     "/nowplaying — current track\n"
-    "/help — show commands\n\n"
+    "/help — show commands\n"
+    "/search name — browse results\n"
+    "/loop · /autoplay on/off · /move 3 1 · /clearqueue\n"
+    "/sleep 30 · /sleep off · /favourites (private)\n\n"
     "🦋 **ᴀᴠᴀɪʟᴀʙʟᴇ ᴄᴏᴍᴍᴀɴᴅs**\n\n"
     "`/play <song>` — gaana bajao ya queue mein daalo\n"
     "`/skip` — agla gaana _(admin only)_\n"
@@ -346,6 +354,7 @@ def _group_start_text(bot_name: str) -> str:
         "/play song name — audio\n"
         "/vplay — reply to an authorized video (admin)\n"
         "/queue · /shuffle · /remove · /nowplaying\n"
+        "/loop · /autoplay · /search · /sleep\n"
         "/pause · /resume · /skip · /stop"
     )
 
@@ -441,12 +450,21 @@ async def added_to_group(client, message: Message):
 @bot.on_message(filters.command("play") & filters.group)
 @_serialized
 async def play_command(client, message: Message):
+    if not message.from_user:
+        return await message.reply_text("Use your personal account to request music.")
+    key = (message.chat.id, message.from_user.id)
+    now = time.monotonic()
+    if now - _request_times.get(key, -100) < 3:
+        return await message.reply_text("Please wait a few seconds between requests.")
+    if len(_request_times) > 5000:
+        _request_times.clear()
+    _request_times[key] = now
     if len(message.command) < 2:
         return await message.reply_text(
             f"❌ {smallcaps_title('gaane ka naam bhi likho')}!\nExample: `/play Aaj Ki Raat`"
         )
 
-    query = message.text.split(None, 1)[1]
+    query = message.text.split(None, 1)[1][:160]
     chat_id = message.chat.id
     requester = message.from_user.mention if message.from_user else "Someone"
     requester_id = message.from_user.id if message.from_user else None
@@ -557,6 +575,12 @@ async def _send_now_playing(chat_id: int, track: dict, message: Message = None, 
     message in-place update ho jaata hai — isse card kabhi "gayab" nahi hota,
     bas apne aap refresh ho jaata hai.
     """
+    if track.get("mode") != "video":
+        recent = _recent.setdefault(chat_id, [])
+        recent.append(track["id"])
+        del recent[:-20]
+        if len(_recent) > 1000:
+            _recent.pop(next(iter(_recent)), None)
     caption = _now_playing_caption(track)
     card = await generate_now_playing_card(track.get("thumbnail"), track["title"], track["duration"])
     markup = _controls_keyboard()
@@ -625,7 +649,28 @@ async def on_stream_end(client, update):
         return
     if current.get("mode") == "video" and "audio" in type(update).__name__.lower():
         return
+    if q.is_looping(chat_id):
+        try:
+            if current.get("mode") != "video":
+                current["stream_url"] = await get_stream_url(current["id"])
+            await call_py.change_stream(chat_id, _stream(current))
+            q.set_state(chat_id, "playing")
+            await _send_now_playing(chat_id, current)
+            return
+        except Exception:
+            q.toggle_loop(chat_id)
+            LOGGER.warning("Repeat failed")
     next_track = q.pop_next(chat_id)
+    if not next_track and current.get("mode") != "video" and botstate.is_enabled() and await db.get_autoplay(chat_id):
+        try:
+            recent = _recent.get(chat_id, [])
+            next_track = await get_related_track(current.get("channel") or current["title"], current["id"], recent)
+            if next_track:
+                next_track["stream_url"] = await get_stream_url(next_track["id"])
+                next_track["requested_by"] = "Auto DJ"
+        except Exception:
+            next_track = None
+            LOGGER.warning("Autoplay unavailable")
 
     if not next_track:
         q.set_now_playing(chat_id, None)
@@ -638,6 +683,8 @@ async def on_stream_end(client, update):
 
 
     try:
+        if next_track.get("mode") != "video":
+            next_track["stream_url"] = await get_stream_url(next_track["id"])
         try:
             await call_py.change_stream(chat_id, _stream(next_track))
         except Exception as e:
@@ -772,17 +819,23 @@ async def controls_callback(client, cq: CallbackQuery):
 
     # Skip/pause/resume/stop buttons — commands jaisa hi permission check:
     # sirf jisne current track request kiya tha, ya group admin/owner.
-    if action not in ("m_queue", "m_close") and not await _can_control(client, chat_id, cq.from_user.id):
+    if action not in ("m_queue", "m_close", "m_save") and not await _can_control(client, chat_id, cq.from_user.id):
         return await cq.answer(NOT_YOUR_REQUEST_TEXT, show_alert=True)
     if _active_cards.get(chat_id) != cq.message.id and action not in ("m_close", "m_queue"):
         return await cq.answer("This player is no longer active.", show_alert=True)
-    if action in ("m_resume", "m_pause", "m_skip", "m_stop"):
-        if not await _can_control(client, chat_id, cq.from_user.id):
-            return await cq.answer(NOT_YOUR_REQUEST_TEXT, show_alert=True)
 
 
     try:
-        if action == "m_queue":
+        if action == "m_save":
+            track = q.get_now_playing(chat_id)
+            if not track or track.get("mode") == "video":
+                return await cq.answer("Only audio catalogue tracks can be saved.", show_alert=True)
+            await db.save_favourite(cq.from_user.id, track)
+            await cq.answer("Saved. Open /favourites in private chat.", show_alert=True)
+        elif action == "m_loop":
+            enabled = q.toggle_loop(chat_id)
+            await cq.answer("Repeat one: " + ("ON" if enabled else "OFF"))
+        elif action == "m_queue":
             await cq.answer()
             await cq.message.reply_text(_queue_text(chat_id))
         elif action == "m_shuffle":
@@ -1051,3 +1104,107 @@ async def vplay_command(client, message):
                         os.unlink(path)
                     except OSError:
                         pass
+
+
+@bot.on_message(filters.command("search"))
+async def search_command(client, message):
+    if len(message.command) < 2:
+        return await message.reply_text("Use /search song name")
+    results = await search_tracks(message.text.split(None, 1)[1][:160], 8)
+    if not results:
+        return await message.reply_text("No catalogue results.")
+    lines = ["<b>ZEXXY · DISCOVER</b>"]
+    for i, track in enumerate(results, 1):
+        lines.append(f"{i}. {escape(track['title'][:80])} · {escape(track['duration'])}")
+    lines.append("Use /play with the desired title in a group.")
+    await message.reply_text("\n".join(lines))
+
+
+@bot.on_message(filters.command(["loop", "autoplay", "move", "clearqueue", "sleep"]) & filters.group)
+@_serialized
+async def studio_command(client, message):
+    cid = message.chat.id
+    if not message.from_user or not await _is_group_admin(client, cid, message.from_user.id):
+        return await message.reply_text(ADMIN_ONLY_TEXT)
+    cmd = message.command[0].lower()
+    args = message.command[1:]
+    if cmd == "loop":
+        return await message.reply_text("Repeat one: " + ("ON" if q.toggle_loop(cid) else "OFF"))
+    if cmd == "autoplay":
+        if len(args) != 1 or args[0].lower() not in ("on", "off"):
+            return await message.reply_text("Autoplay: " + ("ON" if await db.get_autoplay(cid) else "OFF") + ". Use /autoplay on or /autoplay off.")
+        try:
+            await db.set_autoplay_strict(cid, args[0].lower() == "on")
+        except Exception:
+            return await message.reply_text("Settings could not be saved.")
+        return await message.reply_text("Autoplay: " + args[0].upper())
+    if cmd == "clearqueue":
+        for track in q.get_queue(cid)[:]:
+            q.dispose(track)
+        q.get_queue(cid).clear()
+        return await message.reply_text("Upcoming queue cleared.")
+    if cmd == "move":
+        try:
+            old, new = map(int, args)
+            q.move(cid, old, new)
+        except (ValueError, IndexError):
+            return await message.reply_text("Use /move 3 1 with valid queue positions.")
+        return await message.reply_text("Track moved.")
+    if cmd == "sleep":
+        if not args or len(args) != 1:
+            return await message.reply_text("Use /sleep 30 or /sleep off.")
+        if args[0].lower() != "off":
+            try:
+                minutes = int(args[0])
+                if not 1 <= minutes <= 180:
+                    raise ValueError
+            except ValueError:
+                return await message.reply_text("Choose 1–180 minutes.")
+        old_task = _sleep_tasks.pop(cid, None)
+        if old_task:
+            old_task.cancel()
+        if args[0].lower() == "off":
+            return await message.reply_text("Sleep timer cancelled.")
+        if not q.is_playing(cid):
+            return await message.reply_text("Start playback first.")
+        async def finish():
+            try:
+                await asyncio.sleep(minutes * 60)
+                async with _chat_locks.setdefault(cid, asyncio.Lock()):
+                    if q.is_playing(cid):
+                        try:
+                            await call_py.leave_group_call(cid)
+                        finally:
+                            q.clear(cid)
+                            progress.clear(cid)
+                            _active_cards.pop(cid, None)
+                        await bot.send_message(cid, "Sleep timer ended playback.")
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                LOGGER.warning("Sleep timer failed")
+            finally:
+                if _sleep_tasks.get(cid) is asyncio.current_task():
+                    _sleep_tasks.pop(cid, None)
+        _sleep_tasks[cid] = asyncio.create_task(finish())
+        await message.reply_text(f"Sleep timer: {minutes} minutes.")
+
+
+@bot.on_message(filters.command(["favourites", "favorites", "clearfavourites"]) & filters.private)
+async def favourites_command(client, message):
+    if not message.from_user:
+        return
+    try:
+        if message.command[0].lower() == "clearfavourites":
+            await db.clear_favourites(message.from_user.id)
+            return await message.reply_text("Your saved songs were deleted.")
+        items = await db.get_favourites(message.from_user.id)
+        lines = ["<b>ZEXXY · MY LIBRARY</b>"]
+        for i, item in enumerate(items[:25], 1):
+            lines.append(f"{i}. {escape(item['title'][:90])}")
+        if not items:
+            lines.append("No saved songs. Tap Save on an audio player.")
+        lines.append("To clear your library, use /clearfavourites.")
+        await message.reply_text("\n".join(lines))
+    except Exception:
+        await message.reply_text("Library temporarily unavailable.")

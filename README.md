@@ -66,3 +66,12 @@ This branch preserves the existing audio source and owner commands.
 - Existing music provider is audio-only; video search by name is not included.
 - No new paid service. Actual VC tests require the existing Telegram credentials and an active test group. Use only media you have permission to stream.
 - Run offline tests: python -m unittest discover -s tests -v
+
+
+### Studio commands
+- /search: eight catalogue results; /play accepts a title.
+- /loop: repeat one; /autoplay on/off: persistent opt-in per group, using catalogue results excluding recent IDs (not AI).
+- /move, /clearqueue, /sleep: admin-only queue tools and 1–180 minute timer.
+- Save button stores up to 100 audio track IDs/titles privately; /favourites and /clearfavourites in DM. No audio files saved.
+- Use an authorized catalogue/stream source. This update does not add video search, arbitrary URL downloading or new media providers.
+- Tests: python -m compileall -q . && python -m unittest discover -s tests -v. Full Telegram and MongoDB integration tests are still required.

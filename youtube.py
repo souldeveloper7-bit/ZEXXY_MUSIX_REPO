@@ -7,43 +7,39 @@ API_BASE_URL = "https://jiosavanapiryden.vercel.app/api"
 class DownloadError(Exception):
     """Gaana load nahi ho paya."""
 
-async def search_track(query: str):
-    """
-    Aapki API se search karke pehla result return karta hai.
-    """
-    url = f"{API_BASE_URL}/search/songs"
-    params = {"query": query, "page": 0, "limit": 1}
-    
+async def search_tracks(query: str, limit: int = 8):
+    params = {"query": query, "page": 0, "limit": min(15, max(1, limit))}
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url, params=params, timeout=15) as resp:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+            async with session.get(f"{API_BASE_URL}/search/songs", params=params) as resp:
                 if resp.status != 200:
-                    return None
+                    return []
                 data = await resp.json()
-                
-                if not data.get("success"):
-                    return None
-                
-                songs = data.get("data", {}).get("results", [])
-                if not songs:
-                    return None
-                
-                song = songs[0]
-                # Duration ko seconds se format karein (jaise 245 -> "4:05")
-                duration_sec = song.get("duration", 0)
-                duration_str = f"{duration_sec // 60}:{duration_sec % 60:02d}"
-                
-                return {
-                    "id": song.get("id"),
-                    "title": song.get("name", "Unknown"),
-                    "duration": duration_str,
-                    "thumbnail": song.get("image", [{}])[-1].get("url", ""), # Best quality thumbnail
-                    "channel": ", ".join([a.get("name", "") for a in song.get("artists", {}).get("primary", [])]),
-                    "url": f"https://www.jiosaavn.com/song/{song.get('id')}", # Optional
-                }
-    except Exception as e:
-        print(f"Search error: {e}")
-        return None
+        if not data.get("success"):
+            return []
+        results = []
+        for song in (data.get("data") or {}).get("results", []):
+            if not song.get("id"):
+                continue
+            try:
+                seconds = max(0, int(song.get("duration") or 0))
+            except (ValueError, TypeError):
+                seconds = 0
+            images = song.get("image") or []
+            artists = (song.get("artists") or {}).get("primary") or []
+            results.append({
+                "id": str(song["id"]), "title": str(song.get("name") or "Unknown"),
+                "duration": f"{seconds // 60}:{seconds % 60:02d}",
+                "thumbnail": images[-1].get("url", "") if images else "",
+                "channel": ", ".join(str(a.get("name") or "") for a in artists),
+            })
+        return results
+    except Exception:
+        return []
+
+async def search_track(query: str):
+    results = await search_tracks(query, 1)
+    return results[0] if results else None
 
 async def get_stream_url(video: str) -> str:
     """
@@ -82,13 +78,10 @@ async def get_stream_url(video: str) -> str:
     except Exception as e:
         raise DownloadError(f"Stream URL fetch error: {e}")
 
-async def get_related_track(title: str, exclude_id: str = None):
-    """
-    Autoplay ke liye related track dhoondta hai.
-    (Filhaal isko simple rakha hai, aap chaahein toh ise improve kar sakte hain)
-    """
-    # Simple logic: same title se search karein aur pehla different result lein
-    result = await search_track(title)
-    if result and result.get("id") != exclude_id:
-        return result
+async def get_related_track(title: str, exclude_id: str = None, recent=None):
+    excluded = set(recent or [])
+    excluded.add(exclude_id)
+    for track in await search_tracks(title[:160], 15):
+        if track["id"] not in excluded:
+            return track
     return None
