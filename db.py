@@ -186,3 +186,34 @@ async def clear_favourites(user_id: int):
 
 async def get_counts():
     return {'users': await users_col.count_documents({}), 'groups': await chats_col.count_documents({})}
+
+
+import re
+from video_library import title_key
+video_col = db["video_library"]
+
+async def save_video(entry):
+    await video_col.replace_one({"_id": entry["_id"]}, entry, upsert=True)
+
+async def delete_video(key):
+    return bool((await video_col.delete_one({"_id": key})).deleted_count)
+
+async def get_video(key):
+    return await video_col.find_one({"_id": key})
+
+async def find_videos(query):
+    key = title_key(query)
+    exact = await get_video(key)
+    if exact:
+        return [exact]
+    return [item async for item in video_col.find({"_id": {"$regex": re.escape(key)}}).sort("_id", 1).limit(8)]
+
+async def set_djmode(chat_id, enabled):
+    await settings_col.update_one({"_id": f"djmode:{chat_id}"}, {"$set": {"enabled": bool(enabled)}}, upsert=True)
+
+async def get_djmode(chat_id):
+    try:
+        doc = await settings_col.find_one({"_id": f"djmode:{chat_id}"})
+        return bool(doc and doc.get("enabled"))
+    except Exception:
+        return True  # Fail closed when settings unavailable.

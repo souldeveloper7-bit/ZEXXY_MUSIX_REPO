@@ -86,3 +86,9 @@ This branch preserves the existing audio source and owner commands.
 - /playnext (admin), /replay, /settings, /stats (owner DM), /playfile (admin reply to authorized audio). Local media shares the existing two-slot, 20 MB, 10 minute limit; requires an empty player.
 - Refresh catalogue URLs on skip/replay; do not request catalogue URLs for local media.
 - Existing features remain. Actual deployment and voice call validation still required.
+
+### V3.2 Video Studio
+- Owner DM: upload a video you own or are licensed to stream, reply /addvideo song name. MongoDB stores only Telegram file identifiers and metadata; /delvideo song name removes the registration.
+- Group admin: /vplay song name looks up the registered video; /vsearch name shows selectable results. Existing reply-to-file workflow still works. Video and uploaded audio retain 20 MB / 10 minute / two local slots limits. Use an empty player.
+- /history shows the last 15 distinct playback starts in process memory; /djmode on/off restricts new audio requests to administrators and persists per group.
+- No arbitrary YouTube extraction, unverified provider, external paid API, or copied third-party code. Existing PyTgCalls version retained for compatibility; advanced seek/speed and multiple assistants not included in this release.

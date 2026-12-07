@@ -4,6 +4,7 @@ import asyncio
 import os
 import tempfile
 import studio_utils as su
+import video_library as vl
 from functools import wraps
 from html import escape
 
@@ -50,6 +51,8 @@ _recent = {}
 _request_times = {}
 _sleep_tasks = {}
 _search_choices = su.ChoiceCache()
+_history = {}
+_video_choices = su.ChoiceCache()
 
 
 
@@ -318,7 +321,11 @@ async def _edit_body(cq_message, text: str, reply_markup):
 
 HELP_TEXT = (
     "<b>ZEXXY MUSIX · COMMANDS</b>\n\n"
+    "/vplay name — play a registered video (admin)\n"
+    "/vsearch name — search video library\n"
     "/vplay — reply to a video (admin; 20 MB)\n"
+    "/history · /djmode on/off (admin)\n"
+    "Owner DM: /addvideo name · /delvideo name\n"
     "/queue — upcoming songs\n"
     "/shuffle — shuffle queue\n"
     "/remove 2 — remove second queued track\n"
@@ -477,6 +484,8 @@ async def play_command(client, message: Message):
     priority = message.command[0].lower() == "playnext"
     if priority and not await _is_group_admin(client, message.chat.id, message.from_user.id):
         return await message.reply_text(ADMIN_ONLY_TEXT)
+    if await db.get_djmode(message.chat.id) and not await _is_group_admin(client, message.chat.id, message.from_user.id):
+        return await message.reply_text("DJ mode is active. Only admins can request tracks.")
     query = message.text.split(None, 1)[1][:160]
     await _request_catalogue(message, query=query, priority=priority)
 
@@ -488,6 +497,8 @@ async def _request_catalogue(message, query=None, selected=None, priority=False,
     if not user:
         return
     chat_id = message.chat.id
+    if await db.get_djmode(chat_id) and not await _is_group_admin(bot, chat_id, user.id):
+        return await message.reply_text("DJ mode is active. Only admins can request tracks.")
     if q.is_playing(chat_id) and len(q.get_queue(chat_id)) >= 30:
         return await message.reply_text("Queue is full (30 tracks).")
     requester = user.mention
@@ -607,6 +618,13 @@ async def _send_now_playing(chat_id: int, track: dict, message: Message = None, 
         del recent[:-20]
         if len(_recent) > 1000:
             _recent.pop(next(iter(_recent)), None)
+    history = _history.setdefault(chat_id, [])
+    item = (str(track.get("id")), str(track.get("title") or "Untitled")[:100], track.get("mode") == "video")
+    if not history or history[-1] != item:
+        history.append(item)
+        del history[:-15]
+    if len(_history) > 500:
+        _history.pop(next(iter(_history)), None)
     caption = _now_playing_caption(track)
     card = await generate_now_playing_card(track.get("thumbnail"), track["title"], track["duration"])
     markup = _controls_keyboard()
@@ -1095,17 +1113,33 @@ async def vplay_command(client, message):
         return await message.reply_text(ASSISTANT_UNAVAILABLE_TEXT)
     if not message.from_user or not await _is_group_admin(client, cid, message.from_user.id):
         return await message.reply_text(ADMIN_ONLY_TEXT)
-    reply = message.reply_to_message
     audio_mode = message.command[0].lower() == "playfile"
-    video = (reply.audio if audio_mode else reply.video) if reply else None
-    if not video:
-        return await message.reply_text("Reply to an authorized Telegram audio file with /playfile or a video with /vplay.")
-    if not video.file_size or video.file_size > 20 * 1024 * 1024:
-        return await message.reply_text("Media limit: 20 MB.")
+    reply = message.reply_to_message
+    media = (reply.audio if audio_mode else reply.video) if reply else None
+    if not audio_mode and len(message.command) > 1:
+        query = message.text.split(None, 1)[1][:100]
+        try:
+            matches = await db.find_videos(query)
+        except Exception:
+            return await message.reply_text("Video library temporarily unavailable.")
+        if not matches:
+            return await message.reply_text("No registered video matches. Ask the owner to add an authorized video using /addvideo name, or reply to a video with /vplay.")
+        return await _play_local_media(message, message.from_user, matches[0], False)
+    if not media:
+        return await message.reply_text("Use /vplay name for the registered video library, or reply to a video with /vplay or an audio file with /playfile.")
+    try:
+        entry = vl.media_entry(media, media.file_name or ("Group audio" if audio_mode else "Group video"))
+    except ValueError as exc:
+        return await message.reply_text(str(exc))
+    await _play_local_media(message, message.from_user, entry, audio_mode)
+
+
+async def _play_local_media(message, user, entry, audio_mode=False):
+    cid = message.chat.id
+    if not runtime.assistant_ready:
+        return await message.reply_text(ASSISTANT_UNAVAILABLE_TEXT)
     if q.is_playing(cid):
         return await message.reply_text("Stop or finish the current queue before starting local media.")
-    if not video.duration or video.duration > 600:
-        return await message.reply_text("Media duration limit: 10 minutes.")
     if not q.reserve_video(cid):
         return await message.reply_text("Local media capacity reached; retry later.")
     track = None
@@ -1117,21 +1151,20 @@ async def vplay_command(client, message):
         with tempfile.NamedTemporaryFile(prefix="zexxy-", suffix=".audio" if audio_mode else ".mp4", delete=False) as f:
             path = f.name
         async with _video_slots:
-            downloaded = await asyncio.wait_for(reply.download(file_name=path), timeout=90)
-        if not downloaded or os.path.getsize(path) > 20 * 1024 * 1024:
+            downloaded = await asyncio.wait_for(bot.download_media(entry["file_id"], file_name=path), timeout=90)
+        if not downloaded or not 0 < os.path.getsize(path) <= vl.MAX_BYTES:
             return await message.reply_text("Media could not be prepared.")
-        track = {
-            "id": video.file_unique_id, "title": video.file_name or "Group video",
-            "duration": f"{video.duration // 60}:{video.duration % 60:02d}",
-            "channel": "Telegram audio" if audio_mode else "Telegram video", "mode": "local_audio" if audio_mode else "video", "stream_url": path,
-            "local_path": path, "video_chat_id": cid,
-            "requested_by_id": message.from_user.id,
-            "requested_by": message.from_user.mention,
-        }
+        seconds = entry["duration"]
+        track = {"id": entry["unique_id"], "title": entry["title"],
+                 "duration": f"{seconds // 60}:{seconds % 60:02d}",
+                 "channel": "Telegram audio" if audio_mode else "Video library",
+                 "mode": "local_audio" if audio_mode else "video",
+                 "stream_url": path, "local_path": path, "video_chat_id": cid,
+                 "requested_by_id": user.id, "requested_by": user.mention}
         await _start_playing(cid, track, message)
-    except Exception:
-        LOGGER.exception("Video playback failed")
-        await message.reply_text("Media could not be started. Check the active group call.")
+    except Exception as exc:
+        LOGGER.warning("Local media playback failed (%s)", type(exc).__name__)
+        await message.reply_text("Media could not be started. Check the active group call and file.")
     finally:
         if track is None or q.get_now_playing(cid) is not track:
             if track:
@@ -1143,6 +1176,67 @@ async def vplay_command(client, message):
                         os.unlink(path)
                     except OSError:
                         pass
+
+
+@bot.on_message(filters.command(["addvideo", "delvideo"]) & OWNER_FILTER & filters.private)
+async def library_edit(client, message):
+    if len(message.command) < 2:
+        return await message.reply_text("Reply to a video you own or are licensed to stream with /addvideo name. Remove using /delvideo name.")
+    title = message.text.split(None, 1)[1]
+    try:
+        key = vl.title_key(title)
+        if message.command[0].lower() == "delvideo":
+            removed = await db.delete_video(key)
+            return await message.reply_text("Video removed." if removed else "No exact title found.")
+        media = message.reply_to_message.video if message.reply_to_message else None
+        if not media:
+            return await message.reply_text("Reply to an authorized Telegram video with /addvideo name.")
+        entry = vl.media_entry(media, title)
+        await db.save_video(entry)
+        await message.reply_text("Video registered: " + escape(entry["title"]))
+    except ValueError as exc:
+        await message.reply_text(str(exc))
+    except Exception:
+        await message.reply_text("Video library update failed.")
+
+
+@bot.on_message(filters.command("vsearch"))
+async def video_search(client, message):
+    if len(message.command) < 2 or not message.from_user:
+        return await message.reply_text("Use /vsearch name to search registered videos.")
+    try:
+        matches = await db.find_videos(message.text.split(None, 1)[1][:100])
+    except Exception:
+        return await message.reply_text("Video library temporarily unavailable.")
+    if not matches:
+        return await message.reply_text("No registered videos match.")
+    lines = ["<b>ZEXXY · VIDEO DISCOVERY</b>"]
+    for i, entry in enumerate(matches, 1):
+        lines.append(f"{i}. {escape(entry['title'])}")
+    markup = None
+    if message.chat.type != "private":
+        key = _video_choices.put(message.chat.id, message.from_user.id, matches)
+        markup = InlineKeyboardMarkup([[_btn(f"Video {i+1} · {entry['title'][:35]}", callback_data=f"vpick:{key}:{i}")] for i, entry in enumerate(matches)])
+    await message.reply_text("\n".join(lines), reply_markup=markup)
+
+
+@bot.on_callback_query(filters.regex("^vpick:"))
+@_serialized
+async def video_pick(client, cq):
+    cid = cq.message.chat.id
+    if not await _is_group_admin(client, cid, cq.from_user.id):
+        return await cq.answer(ADMIN_ONLY_TEXT, show_alert=True)
+    try:
+        _, key, idx = cq.data.split(":")
+        entry = _video_choices.take(key, cid, cq.from_user.id, int(idx))
+        # Re-read from Mongo so a deleted registration cannot be played through a stale button.
+        current = await db.get_video(entry["_id"]) if entry else None
+    except Exception:
+        current = None
+    if not current:
+        return await cq.answer("Selection expired or removed.", show_alert=True)
+    await cq.answer("Selected")
+    await _play_local_media(cq.message, cq.from_user, current)
 
 
 @bot.on_message(filters.command("search"))
@@ -1262,7 +1356,7 @@ async def health_command(client, message):
         return await sent.edit_text(f"ZEXXY · Online | response {int((time.monotonic()-start)*1000)} ms")
     state = runtime.snapshot()
     text = ("<b>ZEXXY MUSIX · STATUS</b>\n"
-            "Version: V3.1 Studio\n"
+            "Version: V3.2 Video Studio\n"
             f"Bot: {'ONLINE' if state['bot'] else 'STARTING'}\n"
             f"Playback: {'READY' if state['assistant'] else 'UNAVAILABLE'}\n"
             f"Uptime: {format_uptime(time.monotonic()-START_TIME)}")
@@ -1316,6 +1410,7 @@ async def settings_command(client, message):
         "<b>ZEXXY · GROUP STUDIO</b>\n"
         f"Autoplay: {'ON' if await db.get_autoplay(cid) else 'OFF'}\n"
         f"Loop: {'ON' if q.is_looping(cid) else 'OFF'}\n"
+        f"DJ mode: {'ON' if await db.get_djmode(cid) else 'OFF'}\n"
         f"Queue: {len(q.get_queue(cid))}/30\n"
         f"Sleep timer: {'ON' if cid in _sleep_tasks else 'OFF'}\n"
         "Admin controls: /autoplay on or off, /loop, /sleep, /playnext."
@@ -1338,3 +1433,26 @@ async def stats_command(client, message):
         f"Local media slots: {state['local']}/2\n"
         f"Playback: {'READY' if runtime.assistant_ready else 'UNAVAILABLE'}"
     )
+
+
+@bot.on_message(filters.command("history") & filters.group)
+async def history_command(client, message):
+    items = list(reversed(_history.get(message.chat.id, [])))
+    lines = ["<b>ZEXXY · RECENT PLAYBACK</b>"]
+    lines.extend(f"{i}. {'Video' if video else 'Audio'} · {escape(title)}" for i, (_, title, video) in enumerate(items, 1))
+    await message.reply_text("\n".join(lines) if items else "No playback history in this process.")
+
+
+@bot.on_message(filters.command("djmode") & filters.group)
+@_serialized
+async def djmode_command(client, message):
+    cid = message.chat.id
+    if not message.from_user or not await _is_group_admin(client, cid, message.from_user.id):
+        return await message.reply_text(ADMIN_ONLY_TEXT)
+    if len(message.command) != 2 or message.command[1].lower() not in ("on", "off"):
+        return await message.reply_text("Use /djmode on or /djmode off. ON restricts new playback requests to admins.")
+    try:
+        await db.set_djmode(cid, message.command[1].lower() == "on")
+    except Exception:
+        return await message.reply_text("Settings could not be saved.")
+    await message.reply_text("DJ mode: " + message.command[1].upper())
