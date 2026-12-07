@@ -121,3 +121,9 @@ def clear(chat_id: int):
 
 def counts():
     return {'playing': len(_now_playing), 'queued': sum(map(len, _queues.values())), 'local': len(_video_chats)}
+
+
+def active_counts():
+    return {"audio": sum(t.get("mode") != "video" for t in _now_playing.values()),
+            "video": sum(t.get("mode") == "video" for t in _now_playing.values()),
+            "paused": sum(_state.get(cid) == "paused" for cid in _now_playing)}

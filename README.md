@@ -92,3 +92,10 @@ This branch preserves the existing audio source and owner commands.
 - Group admin: /vplay song name looks up the registered video; /vsearch name shows selectable results. Existing reply-to-file workflow still works. Video and uploaded audio retain 20 MB / 10 minute / two local slots limits. Use an empty player.
 - /history shows the last 15 distinct playback starts in process memory; /djmode on/off restricts new audio requests to administrators and persists per group.
 - No arbitrary YouTube extraction, unverified provider, external paid API, or copied third-party code. Existing PyTgCalls version retained for compatibility; advanced seek/speed and multiple assistants not included in this release.
+
+### V3.3 DJ Studio
+Feature inspiration: [NoxxOP/ShrutixMusic](https://github.com/NoxxOP/ShrutixMusic). Independent implementation; no upstream code copied.
+- /auth and /unauth reply to a current group member; /authlist admin only. Authorized DJs may control playback and request audio in DJ mode. Group administrators alone manage permissions.
+- /playmode open/dj (or /djmode on/off), /playforce for admins/DJs replaces the current track without clearing queue. /vplayforce admin only, replaces catalogue audio with a registered or replied video; stop existing local media first.
+- /player refreshes controls without restarting audio. /activevc and /activev show aggregate local player state in owner DM.
+- Seek/speed, multi-assistant and third-party video acquisition remain unimplemented; existing engine and authorized library retained.

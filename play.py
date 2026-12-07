@@ -5,6 +5,7 @@ import os
 import tempfile
 import studio_utils as su
 import video_library as vl
+import dj_policy as policy
 from functools import wraps
 from html import escape
 
@@ -148,11 +149,26 @@ NOT_YOUR_REQUEST_TEXT = (
 # tha, group admin, ya bot owner. Baaki normal users ko NOT_YOUR_REQUEST_TEXT
 # dikhaya jaata hai.
 # ---------------------------------------------------------------------------
-async def _can_control(client, chat_id: int, user_id: int) -> bool:
+async def _is_dj(client, chat_id, user_id):
+    if not user_id:
+        return False
     if await _is_group_admin(client, chat_id, user_id):
         return True
+    try:
+        if not await db.is_authorized_dj(chat_id, user_id):
+            return False
+        member = await client.get_chat_member(chat_id, user_id)
+        return member.status in (ChatMemberStatus.MEMBER, ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
+    except Exception:
+        return False
+
+async def _can_control(client, chat_id: int, user_id: int) -> bool:
+    if not user_id:
+        return False
+    privileged = await _is_dj(client, chat_id, user_id)
     track = q.get_now_playing(chat_id)
-    return bool(track and track.get("requested_by_id") == user_id)
+    return policy.may_control(privileged, await db.get_djmode(chat_id), user_id, track)
+
 
 
 ASSISTANT_NOT_JOINED_TEXT = (
@@ -197,7 +213,8 @@ def _off_blocker(_, __, message: Message) -> bool:
         return False
     text = message.text or message.caption or ""
     # /on aur /off hamesha chalne chahiye, chahe bot OFF hi ho
-    return not text.startswith(("/on", "/off"))
+    command = text.split(None, 1)[0].split("@", 1)[0].lower() if text else ""
+    return command not in ("/on", "/off", "/status", "/ping")
 
 
 def _off_blocker_cb(_, __, cq: CallbackQuery) -> bool:
@@ -325,6 +342,9 @@ HELP_TEXT = (
     "/vsearch name — search video library\n"
     "/vplay — reply to a video (admin; 20 MB)\n"
     "/history · /djmode on/off (admin)\n"
+    "/playforce name · /vplayforce name (admin/DJ as applicable)\n"
+    "/auth (reply) · /unauth (reply) · /authlist · /playmode\n"
+    "/activevc · /activev (owner DM) · /player\n"
     "Owner DM: /addvideo name · /delvideo name\n"
     "/queue — upcoming songs\n"
     "/shuffle — shuffle queue\n"
@@ -462,7 +482,7 @@ async def added_to_group(client, message: Message):
 # ---------------------------------------------------------------------------
 # /play — sabke liye khula hai
 # ---------------------------------------------------------------------------
-@bot.on_message(filters.command(["play", "playnext"]) & filters.group)
+@bot.on_message(filters.command(["play", "playnext", "playforce"]) & filters.group)
 @_serialized
 async def play_command(client, message: Message):
     if not runtime.assistant_ready:
@@ -481,25 +501,27 @@ async def play_command(client, message: Message):
             f"❌ {smallcaps_title('gaane ka naam bhi likho')}!\nExample: `/play Aaj Ki Raat`"
         )
 
-    priority = message.command[0].lower() == "playnext"
-    if priority and not await _is_group_admin(client, message.chat.id, message.from_user.id):
+    cmd = message.command[0].lower()
+    priority = cmd == "playnext"
+    force = cmd == "playforce"
+    if (priority or force) and not await _is_dj(client, message.chat.id, message.from_user.id):
         return await message.reply_text(ADMIN_ONLY_TEXT)
-    if await db.get_djmode(message.chat.id) and not await _is_group_admin(client, message.chat.id, message.from_user.id):
-        return await message.reply_text("DJ mode is active. Only admins can request tracks.")
+    if await db.get_djmode(message.chat.id) and not await _is_dj(client, message.chat.id, message.from_user.id):
+        return await message.reply_text("DJ mode is active. Only admins and authorized DJs can request tracks.")
     query = message.text.split(None, 1)[1][:160]
-    await _request_catalogue(message, query=query, priority=priority)
+    await _request_catalogue(message, query=query, priority=priority, force=force)
 
 
-async def _request_catalogue(message, query=None, selected=None, priority=False, requester_user=None):
+async def _request_catalogue(message, query=None, selected=None, priority=False, requester_user=None, force=False):
     user = requester_user or message.from_user
     if not runtime.assistant_ready:
         return await message.reply_text(ASSISTANT_UNAVAILABLE_TEXT)
     if not user:
         return
     chat_id = message.chat.id
-    if await db.get_djmode(chat_id) and not await _is_group_admin(bot, chat_id, user.id):
-        return await message.reply_text("DJ mode is active. Only admins can request tracks.")
-    if q.is_playing(chat_id) and len(q.get_queue(chat_id)) >= 30:
+    if (force or priority or await db.get_djmode(chat_id)) and not await _is_dj(bot, chat_id, user.id):
+        return await message.reply_text("DJ mode is active. Only admins and authorized DJs can request tracks.")
+    if not force and q.is_playing(chat_id) and len(q.get_queue(chat_id)) >= 30:
         return await message.reply_text("Queue is full (30 tracks).")
     requester = user.mention
     requester_id = user.id
@@ -541,8 +563,8 @@ async def _request_catalogue(message, query=None, selected=None, priority=False,
     track["requested_by"] = requester
     track["requested_by_id"] = requester_id
 
-    # Agar pehle se kuch baj raha hai -> queue mein daal do
-    if q.is_playing(chat_id):
+    # Force replaces only the current track, never the rest of the queue.
+    if q.is_playing(chat_id) and not force:
         if len(q.get_queue(chat_id)) >= 30:
             return await status.edit_text("Queue is full (30 tracks).")
         position = q.push(chat_id, track, priority=priority)
@@ -563,7 +585,10 @@ async def _start_playing(chat_id: int, track: dict, message: Message):
     """VC join/change karke track play karta hai aur Now Playing card bhejta hai."""
     try:
         try:
-            await call_py.join_group_call(chat_id, _stream(track))
+            if q.is_playing(chat_id):
+                await call_py.change_stream(chat_id, _stream(track))
+            else:
+                await call_py.join_group_call(chat_id, _stream(track))
         except NoActiveGroupCall:
             return await message.reply_text(
                 f"❌ **{smallcaps_title('voice chat active nahi hai')}!**\n\n"
@@ -575,6 +600,8 @@ async def _start_playing(chat_id: int, track: dict, message: Message):
             if _is_peer_error(e):
                 await _refresh_assistant_peers()
             try:
+                if q.is_playing(chat_id):
+                    raise e
                 await call_py.change_stream(chat_id, _stream(track))
             except Exception as e2:
                 LOGGER.error(f"Play error: {e2}")
@@ -755,7 +782,7 @@ async def on_stream_end(client, update):
 @bot.on_message(filters.command("skip") & filters.group)
 @_serialized
 async def skip_command(client, message: Message):
-    if not await _can_control(client, message.chat.id, message.from_user.id):
+    if not message.from_user or not await _can_control(client, message.chat.id, message.from_user.id):
         return await message.reply_text(NOT_YOUR_REQUEST_TEXT)
 
     chat_id = message.chat.id
@@ -794,7 +821,7 @@ async def skip_command(client, message: Message):
 @bot.on_message(filters.command("pause") & filters.group)
 @_serialized
 async def pause_command(client, message: Message):
-    if not await _can_control(client, message.chat.id, message.from_user.id):
+    if not message.from_user or not await _can_control(client, message.chat.id, message.from_user.id):
         return await message.reply_text(NOT_YOUR_REQUEST_TEXT)
     try:
         await call_py.pause_stream(message.chat.id)
@@ -808,7 +835,7 @@ async def pause_command(client, message: Message):
 @bot.on_message(filters.command("resume") & filters.group)
 @_serialized
 async def resume_command(client, message: Message):
-    if not await _can_control(client, message.chat.id, message.from_user.id):
+    if not message.from_user or not await _can_control(client, message.chat.id, message.from_user.id):
         return await message.reply_text(NOT_YOUR_REQUEST_TEXT)
     try:
         await call_py.resume_stream(message.chat.id)
@@ -822,7 +849,7 @@ async def resume_command(client, message: Message):
 @bot.on_message(filters.command(["stop", "end"]) & filters.group)
 @_serialized
 async def stop_command(client, message: Message):
-    if not await _can_control(client, message.chat.id, message.from_user.id):
+    if not message.from_user or not await _can_control(client, message.chat.id, message.from_user.id):
         return await message.reply_text(NOT_YOUR_REQUEST_TEXT)
     try:
         await call_py.leave_group_call(message.chat.id)
@@ -1105,7 +1132,7 @@ async def queue_edit_command(client, message):
     await message.reply_text("Removed from queue.")
 
 
-@bot.on_message(filters.command(["vplay", "playfile"]) & filters.group)
+@bot.on_message(filters.command(["vplay", "vplayforce", "playfile"]) & filters.group)
 @_serialized
 async def vplay_command(client, message):
     cid = message.chat.id
@@ -1114,6 +1141,7 @@ async def vplay_command(client, message):
     if not message.from_user or not await _is_group_admin(client, cid, message.from_user.id):
         return await message.reply_text(ADMIN_ONLY_TEXT)
     audio_mode = message.command[0].lower() == "playfile"
+    force = message.command[0].lower() == "vplayforce"
     reply = message.reply_to_message
     media = (reply.audio if audio_mode else reply.video) if reply else None
     if not audio_mode and len(message.command) > 1:
@@ -1124,22 +1152,22 @@ async def vplay_command(client, message):
             return await message.reply_text("Video library temporarily unavailable.")
         if not matches:
             return await message.reply_text("No registered video matches. Ask the owner to add an authorized video using /addvideo name, or reply to a video with /vplay.")
-        return await _play_local_media(message, message.from_user, matches[0], False)
+        return await _play_local_media(message, message.from_user, matches[0], False, force=force)
     if not media:
         return await message.reply_text("Use /vplay name for the registered video library, or reply to a video with /vplay or an audio file with /playfile.")
     try:
         entry = vl.media_entry(media, media.file_name or ("Group audio" if audio_mode else "Group video"))
     except ValueError as exc:
         return await message.reply_text(str(exc))
-    await _play_local_media(message, message.from_user, entry, audio_mode)
+    await _play_local_media(message, message.from_user, entry, audio_mode, force=force)
 
 
-async def _play_local_media(message, user, entry, audio_mode=False):
+async def _play_local_media(message, user, entry, audio_mode=False, force=False):
     cid = message.chat.id
     if not runtime.assistant_ready:
         return await message.reply_text(ASSISTANT_UNAVAILABLE_TEXT)
-    if q.is_playing(cid):
-        return await message.reply_text("Stop or finish the current queue before starting local media.")
+    if q.is_playing(cid) and (not force or not su.is_catalogue(q.get_now_playing(cid))):
+        return await message.reply_text("Stop the current local media first. /vplayforce can replace catalogue audio.")
     if not q.reserve_video(cid):
         return await message.reply_text("Local media capacity reached; retry later.")
     track = None
@@ -1356,7 +1384,7 @@ async def health_command(client, message):
         return await sent.edit_text(f"ZEXXY · Online | response {int((time.monotonic()-start)*1000)} ms")
     state = runtime.snapshot()
     text = ("<b>ZEXXY MUSIX · STATUS</b>\n"
-            "Version: V3.2 Video Studio\n"
+            "Version: V3.3 DJ Studio\n"
             f"Bot: {'ONLINE' if state['bot'] else 'STARTING'}\n"
             f"Playback: {'READY' if state['assistant'] else 'UNAVAILABLE'}\n"
             f"Uptime: {format_uptime(time.monotonic()-START_TIME)}")
@@ -1443,16 +1471,78 @@ async def history_command(client, message):
     await message.reply_text("\n".join(lines) if items else "No playback history in this process.")
 
 
-@bot.on_message(filters.command("djmode") & filters.group)
+@bot.on_message(filters.command(["djmode", "playmode"]) & filters.group)
 @_serialized
 async def djmode_command(client, message):
     cid = message.chat.id
     if not message.from_user or not await _is_group_admin(client, cid, message.from_user.id):
         return await message.reply_text(ADMIN_ONLY_TEXT)
-    if len(message.command) != 2 or message.command[1].lower() not in ("on", "off"):
-        return await message.reply_text("Use /djmode on or /djmode off. ON restricts new playback requests to admins.")
+    if len(message.command) == 1:
+        return await message.reply_text("Mode: " + ("DJ" if await db.get_djmode(cid) else "OPEN") + ". Use /playmode dj or /playmode open.")
+    choice = {"dj":"on", "open":"off", "on":"on", "off":"off"}.get(message.command[1].lower())
+    if len(message.command) != 2 or not choice:
+        return await message.reply_text("Use /playmode dj or /playmode open, or /djmode on/off.")
     try:
-        await db.set_djmode(cid, message.command[1].lower() == "on")
+        await db.set_djmode(cid, choice == "on")
     except Exception:
         return await message.reply_text("Settings could not be saved.")
-    await message.reply_text("DJ mode: " + message.command[1].upper())
+    await message.reply_text("DJ mode: " + choice.upper())
+
+
+@bot.on_message(filters.command(["auth", "unauth", "authlist"]) & filters.group)
+@_serialized
+async def auth_command(client, message):
+    cid = message.chat.id
+    if not message.from_user or not await _is_group_admin(client, cid, message.from_user.id):
+        return await message.reply_text(ADMIN_ONLY_TEXT)
+    cmd = message.command[0].lower()
+    try:
+        if cmd == "authlist":
+            ids = await db.list_djs(cid)
+            lines = [f"{i+1}. <code>{uid}</code>" for i, uid in enumerate(ids[:50])]
+            return await message.reply_text("<b>Authorized DJs</b>\n" + ("\n".join(lines) if lines else "None"))
+        target = message.reply_to_message.from_user if message.reply_to_message else None
+        if not target or target.is_bot:
+            return await message.reply_text("Reply to a group member using /auth or /unauth.")
+        if cmd == "auth":
+            member = await client.get_chat_member(cid, target.id)
+            if member.status not in (ChatMemberStatus.MEMBER, ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER):
+                return await message.reply_text("Target must be a current group member.")
+            if len(await db.list_djs(cid)) >= 50 and not await db.is_authorized_dj(cid, target.id):
+                return await message.reply_text("DJ limit: 50 per group.")
+            await db.set_authorized_dj(cid, target.id, True)
+            return await message.reply_text("DJ access granted.")
+        await db.set_authorized_dj(cid, target.id, False)
+        await message.reply_text("DJ access removed.")
+    except Exception:
+        await message.reply_text("Could not update DJ access.")
+
+
+@bot.on_message(filters.command(["activevc", "activev"]) & OWNER_FILTER & filters.private)
+async def active_command(client, message):
+    totals = q.active_counts()
+    await message.reply_text(
+        "<b>ZEXXY · ACTIVE STREAMS</b>\n"
+        f"Audio: {totals['audio']}\nVideo: {totals['video']}\n"
+        f"Paused: {totals['paused']}\nQueued: {q.counts()['queued']}\n"
+        "Process-local player state; not a live Telegram call census."
+    )
+
+
+@bot.on_message(filters.command("player") & filters.group)
+@_serialized
+async def player_command(client, message):
+    cid = message.chat.id
+    track = q.get_now_playing(cid)
+    if not track:
+        return await message.reply_text("No active track.")
+    if not message.from_user or not await _can_control(client, cid, message.from_user.id):
+        return await message.reply_text(_now_playing_caption(track))
+    elapsed = progress.elapsed(cid)
+    total = duration_to_seconds(track.get("duration"))
+    caption = _now_playing_caption(track)
+    if total > 0:
+        caption += "\n\n" + progress.render_bar(min(elapsed, total), total)
+    sent = await message.reply_text(caption, reply_markup=_controls_keyboard())
+    _active_cards[cid] = sent.id
+    progress.start_updater(cid, sent, lambda: _now_playing_caption(track), _controls_keyboard, track["id"], total)

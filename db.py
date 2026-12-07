@@ -217,3 +217,18 @@ async def get_djmode(chat_id):
         return bool(doc and doc.get("enabled"))
     except Exception:
         return True  # Fail closed when settings unavailable.
+
+
+dj_col = db["authorized_djs"]
+async def list_djs(chat_id):
+    doc = await dj_col.find_one({"_id": chat_id})
+    return (doc or {}).get("users", [])
+
+async def is_authorized_dj(chat_id, user_id):
+    return bool(await dj_col.find_one({"_id": chat_id, "users": user_id}, {"_id": 1}))
+
+async def set_authorized_dj(chat_id, user_id, enabled):
+    if enabled:
+        await dj_col.update_one({"_id": chat_id}, {"$addToSet": {"users": user_id}}, upsert=True)
+    else:
+        await dj_col.update_one({"_id": chat_id}, {"$pull": {"users": user_id}})
