@@ -65,9 +65,12 @@ def get_queue(chat_id: int) -> list:
     return _queues.setdefault(chat_id, [])
 
 
-def push(chat_id: int, track: dict) -> int:
+def push(chat_id: int, track: dict, priority=False) -> int:
     """Queue ke end mein track daalta hai, uska position (1-indexed) return karta hai."""
     q = get_queue(chat_id)
+    if priority:
+        q.insert(0, track)
+        return 1
     q.append(track)
     return len(q)
 
@@ -114,3 +117,7 @@ def clear(chat_id: int):
         dispose(track)
     dispose(_now_playing.pop(chat_id, None))
     _state.pop(chat_id, None)
+
+
+def counts():
+    return {'playing': len(_now_playing), 'queued': sum(map(len, _queues.values())), 'local': len(_video_chats)}

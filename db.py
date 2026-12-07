@@ -182,3 +182,7 @@ async def get_favourites(user_id: int):
 
 async def clear_favourites(user_id: int):
     await favourites_col.delete_one({"_id": user_id})
+
+
+async def get_counts():
+    return {'users': await users_col.count_documents({}), 'groups': await chats_col.count_documents({})}

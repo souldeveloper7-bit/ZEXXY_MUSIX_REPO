@@ -59,6 +59,10 @@ async def register_bot_commands():
             [
                 BotCommand("start", "Bot ko start karo"),
                 BotCommand("play", "Play audio"),
+                BotCommand("playnext", "Priority request (admin)"),
+                BotCommand("playfile", "Reply to audio (admin)"),
+                BotCommand("replay", "Replay current track"),
+                BotCommand("settings", "Group studio settings"),
                 BotCommand("vplay", "Reply to a video (admin)"),
                 BotCommand("queue", "View upcoming tracks"),
                 BotCommand("shuffle", "Shuffle queue"),

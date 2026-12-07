@@ -3,6 +3,7 @@ import time
 import asyncio
 import os
 import tempfile
+import studio_utils as su
 from functools import wraps
 from html import escape
 
@@ -48,6 +49,7 @@ _video_slots = asyncio.Semaphore(2)
 _recent = {}
 _request_times = {}
 _sleep_tasks = {}
+_search_choices = su.ChoiceCache()
 
 
 
@@ -322,7 +324,10 @@ HELP_TEXT = (
     "/remove 2 — remove second queued track\n"
     "/nowplaying — current track\n"
     "/help — show commands · /status · /ping\n"
-    "/search name — browse results\n"
+    "/search name — interactive song choices\n"
+    "/playnext name — priority request (admin)\n"
+    "/playfile — reply to audio (admin)\n"
+    "/settings · /stats (owner) · /replay\n"
     "/loop · /autoplay on/off · /move 3 1 · /clearqueue\n"
     "/sleep 30 · /sleep off · /favourites (private)\n\n"
     "🦋 **ᴀᴠᴀɪʟᴀʙʟᴇ ᴄᴏᴍᴍᴀɴᴅs**\n\n"
@@ -450,7 +455,7 @@ async def added_to_group(client, message: Message):
 # ---------------------------------------------------------------------------
 # /play — sabke liye khula hai
 # ---------------------------------------------------------------------------
-@bot.on_message(filters.command("play") & filters.group)
+@bot.on_message(filters.command(["play", "playnext"]) & filters.group)
 @_serialized
 async def play_command(client, message: Message):
     if not runtime.assistant_ready:
@@ -469,10 +474,24 @@ async def play_command(client, message: Message):
             f"❌ {smallcaps_title('gaane ka naam bhi likho')}!\nExample: `/play Aaj Ki Raat`"
         )
 
+    priority = message.command[0].lower() == "playnext"
+    if priority and not await _is_group_admin(client, message.chat.id, message.from_user.id):
+        return await message.reply_text(ADMIN_ONLY_TEXT)
     query = message.text.split(None, 1)[1][:160]
+    await _request_catalogue(message, query=query, priority=priority)
+
+
+async def _request_catalogue(message, query=None, selected=None, priority=False, requester_user=None):
+    user = requester_user or message.from_user
+    if not runtime.assistant_ready:
+        return await message.reply_text(ASSISTANT_UNAVAILABLE_TEXT)
+    if not user:
+        return
     chat_id = message.chat.id
-    requester = message.from_user.mention if message.from_user else "Someone"
-    requester_id = message.from_user.id if message.from_user else None
+    if q.is_playing(chat_id) and len(q.get_queue(chat_id)) >= 30:
+        return await message.reply_text("Queue is full (30 tracks).")
+    requester = user.mention
+    requester_id = user.id
 
     # Pehle confirm karo ki assistant account is group mein hai — nahi hai to
     # VC join hi nahi ho paayega. Khud join karwane ki koshish yahin hoti hai.
@@ -486,7 +505,7 @@ async def play_command(client, message: Message):
 
     status = await message.reply_text(random_processing_text())
 
-    track = await search_track(query)
+    track = dict(selected) if selected else await search_track(query)
     if not track:
         return await status.edit_text(f"❌ {smallcaps_title('kuch nahi mila, doosra naam try karo')}.")
 
@@ -515,7 +534,7 @@ async def play_command(client, message: Message):
     if q.is_playing(chat_id):
         if len(q.get_queue(chat_id)) >= 30:
             return await status.edit_text("Queue is full (30 tracks).")
-        position = q.push(chat_id, track)
+        position = q.push(chat_id, track, priority=priority)
         await status.delete()
         await message.reply_text(
             f"🎵 {smallcaps_title('added to queue at')} #{position}\n"
@@ -582,7 +601,7 @@ async def _send_now_playing(chat_id: int, track: dict, message: Message = None, 
     message in-place update ho jaata hai — isse card kabhi "gayab" nahi hota,
     bas apne aap refresh ho jaata hai.
     """
-    if track.get("mode") != "video":
+    if su.is_catalogue(track):
         recent = _recent.setdefault(chat_id, [])
         recent.append(track["id"])
         del recent[:-20]
@@ -658,7 +677,7 @@ async def on_stream_end(client, update):
         return
     if q.is_looping(chat_id):
         try:
-            if current.get("mode") != "video":
+            if su.is_catalogue(current):
                 current["stream_url"] = await get_stream_url(current["id"])
             await call_py.change_stream(chat_id, _stream(current))
             q.set_state(chat_id, "playing")
@@ -668,7 +687,7 @@ async def on_stream_end(client, update):
             q.toggle_loop(chat_id)
             LOGGER.warning("Repeat failed")
     next_track = q.pop_next(chat_id)
-    if not next_track and current.get("mode") != "video" and botstate.is_enabled() and await db.get_autoplay(chat_id):
+    if not next_track and su.is_catalogue(current) and botstate.is_enabled() and await db.get_autoplay(chat_id):
         try:
             recent = _recent.get(chat_id, [])
             next_track = await get_related_track(current.get("channel") or current["title"], current["id"], recent)
@@ -690,7 +709,7 @@ async def on_stream_end(client, update):
 
 
     try:
-        if next_track.get("mode") != "video":
+        if su.is_catalogue(next_track):
             next_track["stream_url"] = await get_stream_url(next_track["id"])
         try:
             await call_py.change_stream(chat_id, _stream(next_track))
@@ -732,6 +751,12 @@ async def skip_command(client, message: Message):
             pass
         return await message.reply_text(f"⏭ {smallcaps_title('queue khaali hai, vc se nikal gaya')}.")
 
+    try:
+        if su.is_catalogue(next_track):
+            next_track["stream_url"] = await get_stream_url(next_track["id"])
+    except Exception:
+        q.dispose(next_track)
+        return await message.reply_text("Next track unavailable. Try /skip again.")
     try:
         await call_py.change_stream(chat_id, _stream(next_track))
     except Exception as e:
@@ -835,7 +860,7 @@ async def controls_callback(client, cq: CallbackQuery):
     try:
         if action == "m_save":
             track = q.get_now_playing(chat_id)
-            if not track or track.get("mode") == "video":
+            if not track or not su.is_catalogue(track):
                 return await cq.answer("Only audio catalogue tracks can be saved.", show_alert=True)
             await db.save_favourite(cq.from_user.id, track)
             await cq.answer("Saved. Open /favourites in private chat.", show_alert=True)
@@ -863,6 +888,8 @@ async def controls_callback(client, cq: CallbackQuery):
         elif action == "m_replay":
             track = q.get_now_playing(chat_id)
             if track:
+                if su.is_catalogue(track):
+                    track["stream_url"] = await get_stream_url(track["id"])
                 await call_py.change_stream(chat_id, _stream(track))
                 q.set_state(chat_id, "playing")
                 progress.replay(chat_id)
@@ -883,6 +910,8 @@ async def controls_callback(client, cq: CallbackQuery):
                     pass
                 await cq.message.reply_text(f"⏭ {smallcaps_title('queue khaali hai, vc se nikal gaya')}.")
             else:
+                if su.is_catalogue(next_track):
+                    next_track["stream_url"] = await get_stream_url(next_track["id"])
                 await call_py.change_stream(chat_id, _stream(next_track))
                 q.set_now_playing(chat_id, next_track)
                 # Naya message bhejne ke bajaye wahi card in-place update ho jaata hai
@@ -1058,7 +1087,7 @@ async def queue_edit_command(client, message):
     await message.reply_text("Removed from queue.")
 
 
-@bot.on_message(filters.command("vplay") & filters.group)
+@bot.on_message(filters.command(["vplay", "playfile"]) & filters.group)
 @_serialized
 async def vplay_command(client, message):
     cid = message.chat.id
@@ -1067,33 +1096,34 @@ async def vplay_command(client, message):
     if not message.from_user or not await _is_group_admin(client, cid, message.from_user.id):
         return await message.reply_text(ADMIN_ONLY_TEXT)
     reply = message.reply_to_message
-    video = reply.video if reply else None
+    audio_mode = message.command[0].lower() == "playfile"
+    video = (reply.audio if audio_mode else reply.video) if reply else None
     if not video:
-        return await message.reply_text("Reply with /vplay to a video you have permission to stream.")
+        return await message.reply_text("Reply to an authorized Telegram audio file with /playfile or a video with /vplay.")
     if not video.file_size or video.file_size > 20 * 1024 * 1024:
-        return await message.reply_text("Video limit: 20 MB.")
+        return await message.reply_text("Media limit: 20 MB.")
     if q.is_playing(cid):
-        return await message.reply_text("Stop or finish the current queue before starting video mode.")
+        return await message.reply_text("Stop or finish the current queue before starting local media.")
     if not video.duration or video.duration > 600:
-        return await message.reply_text("Video duration limit: 10 minutes.")
+        return await message.reply_text("Media duration limit: 10 minutes.")
     if not q.reserve_video(cid):
-        return await message.reply_text("Video capacity reached; try audio or retry later.")
+        return await message.reply_text("Local media capacity reached; retry later.")
     track = None
     path = None
     try:
         joined, reason = await ensure_assistant_in_chat(cid)
         if not joined:
             return await message.reply_text(ASSISTANT_UNAVAILABLE_TEXT if reason == "assistant_unavailable" else ASSISTANT_FLOOD_TEXT if reason == "flood_wait" else ASSISTANT_NOT_JOINED_TEXT)
-        with tempfile.NamedTemporaryFile(prefix="zexxy-", suffix=".mp4", delete=False) as f:
+        with tempfile.NamedTemporaryFile(prefix="zexxy-", suffix=".audio" if audio_mode else ".mp4", delete=False) as f:
             path = f.name
         async with _video_slots:
             downloaded = await asyncio.wait_for(reply.download(file_name=path), timeout=90)
         if not downloaded or os.path.getsize(path) > 20 * 1024 * 1024:
-            return await message.reply_text("Video could not be prepared.")
+            return await message.reply_text("Media could not be prepared.")
         track = {
             "id": video.file_unique_id, "title": video.file_name or "Group video",
             "duration": f"{video.duration // 60}:{video.duration % 60:02d}",
-            "channel": "Telegram video", "mode": "video", "stream_url": path,
+            "channel": "Telegram audio" if audio_mode else "Telegram video", "mode": "local_audio" if audio_mode else "video", "stream_url": path,
             "local_path": path, "video_chat_id": cid,
             "requested_by_id": message.from_user.id,
             "requested_by": message.from_user.mention,
@@ -1101,7 +1131,7 @@ async def vplay_command(client, message):
         await _start_playing(cid, track, message)
     except Exception:
         LOGGER.exception("Video playback failed")
-        await message.reply_text("Video could not be started. Check the active group video chat.")
+        await message.reply_text("Media could not be started. Check the active group call.")
     finally:
         if track is None or q.get_now_playing(cid) is not track:
             if track:
@@ -1125,8 +1155,13 @@ async def search_command(client, message):
     lines = ["<b>ZEXXY · DISCOVER</b>"]
     for i, track in enumerate(results, 1):
         lines.append(f"{i}. {escape(track['title'][:80])} · {escape(track['duration'])}")
-    lines.append("Use /play with the desired title in a group.")
-    await message.reply_text("\n".join(lines))
+    if message.chat.type == "private" or not message.from_user:
+        lines.append("Use /play with the desired title in a group.")
+        return await message.reply_text("\n".join(lines))
+    token = _search_choices.put(message.chat.id, message.from_user.id, results)
+    keyboard = InlineKeyboardMarkup([[_btn(f"Play {i+1} · {track['title'][:35]}", callback_data=f"pick:{token}:{i}")] for i, track in enumerate(results)])
+    lines.append("Tap a result to request that song (search requester only).")
+    await message.reply_text("\n".join(lines), reply_markup=keyboard)
 
 
 @bot.on_message(filters.command(["loop", "autoplay", "move", "clearqueue", "sleep"]) & filters.group)
@@ -1227,10 +1262,79 @@ async def health_command(client, message):
         return await sent.edit_text(f"ZEXXY · Online | response {int((time.monotonic()-start)*1000)} ms")
     state = runtime.snapshot()
     text = ("<b>ZEXXY MUSIX · STATUS</b>\n"
-            "Version: V3 Next Gen\n"
+            "Version: V3.1 Studio\n"
             f"Bot: {'ONLINE' if state['bot'] else 'STARTING'}\n"
             f"Playback: {'READY' if state['assistant'] else 'UNAVAILABLE'}\n"
             f"Uptime: {format_uptime(time.monotonic()-START_TIME)}")
     if not state["assistant"]:
         text += "\nAssistant: " + escape(state["assistant_error"])
     await message.reply_text(text)
+
+
+@bot.on_callback_query(filters.regex("^pick:"))
+@_serialized
+async def search_pick(client, cq):
+    try:
+        _, token, idx = cq.data.split(":")
+        track = _search_choices.take(token, cq.message.chat.id, cq.from_user.id, int(idx))
+    except (ValueError, AttributeError):
+        track = None
+    if not track:
+        return await cq.answer("Search expired or not yours. Search again.", show_alert=True)
+    await cq.answer("Selected")
+    try:
+        await cq.message.edit_reply_markup(None)
+    except Exception:
+        pass
+    await _request_catalogue(cq.message, selected=track, requester_user=cq.from_user)
+
+
+@bot.on_message(filters.command("replay") & filters.group)
+@_serialized
+async def replay_command(client, message):
+    cid = message.chat.id
+    if not message.from_user or not await _can_control(client, cid, message.from_user.id):
+        return await message.reply_text(NOT_YOUR_REQUEST_TEXT)
+    track = q.get_now_playing(cid)
+    if not track or not runtime.assistant_ready:
+        return await message.reply_text("No ready player.")
+    try:
+        if su.is_catalogue(track):
+            track["stream_url"] = await get_stream_url(track["id"])
+        await call_py.change_stream(cid, _stream(track))
+        q.set_state(cid, "playing")
+        progress.replay(cid)
+        await message.reply_text("Replaying current track.")
+    except Exception:
+        await message.reply_text("Replay unavailable.")
+
+
+@bot.on_message(filters.command("settings") & filters.group)
+async def settings_command(client, message):
+    cid = message.chat.id
+    await message.reply_text(
+        "<b>ZEXXY · GROUP STUDIO</b>\n"
+        f"Autoplay: {'ON' if await db.get_autoplay(cid) else 'OFF'}\n"
+        f"Loop: {'ON' if q.is_looping(cid) else 'OFF'}\n"
+        f"Queue: {len(q.get_queue(cid))}/30\n"
+        f"Sleep timer: {'ON' if cid in _sleep_tasks else 'OFF'}\n"
+        "Admin controls: /autoplay on or off, /loop, /sleep, /playnext."
+    )
+
+
+@bot.on_message(filters.command("stats") & OWNER_FILTER & filters.private)
+async def stats_command(client, message):
+    try:
+        counts = await db.get_counts()
+    except Exception:
+        return await message.reply_text("Database unavailable.")
+    state = q.counts()
+    await message.reply_text(
+        "<b>ZEXXY · OWNER DASHBOARD</b>\n"
+        f"Registered users: {counts['users']}\n"
+        f"Registered groups: {counts['groups']}\n"
+        f"Active players: {state['playing']}\n"
+        f"Queued tracks: {state['queued']}\n"
+        f"Local media slots: {state['local']}/2\n"
+        f"Playback: {'READY' if runtime.assistant_ready else 'UNAVAILABLE'}"
+    )

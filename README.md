@@ -80,3 +80,9 @@ This branch preserves the existing audio source and owner commands.
 - /status reports bot and assistant readiness; /ping checks bot response.
 - Invalid assistant sessions no longer cause endless bot-start retries or repeated group join calls. Generate a fresh session privately and use it on only one running server. Restart after replacing STRING_SESSION.
 - Docker builds run compileall and offline tests before the image can deploy. A successful build is not proof of live Telegram playback.
+
+### V3.1 Studio (main)
+- /search in groups offers selectable results restricted to the requester, expiring after three minutes.
+- /playnext (admin), /replay, /settings, /stats (owner DM), /playfile (admin reply to authorized audio). Local media shares the existing two-slot, 20 MB, 10 minute limit; requires an empty player.
+- Refresh catalogue URLs on skip/replay; do not request catalogue URLs for local media.
+- Existing features remain. Actual deployment and voice call validation still required.
