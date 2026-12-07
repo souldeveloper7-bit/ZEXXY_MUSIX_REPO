@@ -5,6 +5,7 @@ import os
 import tempfile
 import studio_utils as su
 import video_library as vl
+import commons_video as cv
 import dj_policy as policy
 from functools import wraps
 from html import escape
@@ -338,7 +339,8 @@ async def _edit_body(cq_message, text: str, reply_markup):
 
 HELP_TEXT = (
     "<b>ZEXXY MUSIX · COMMANDS</b>\n\n"
-    "/vplay name — play a registered video (admin)\n"
+    "/vplay name — registered or public-domain music video (admin)\n"
+    "/vsearch name — search both sources\n"
     "/vsearch name — search video library\n"
     "/vplay — reply to a video (admin; 20 MB)\n"
     "/history · /djmode on/off (admin)\n"
@@ -628,7 +630,8 @@ def _now_playing_caption(track: dict) -> str:
         f"<b>{title}</b>\n"
         f"{artist}\n\n"
         f"Duration · {duration}\n"
-        "━━━━━━━━━━━━━━━━"
+        + (f'<a href="{escape(track["source_page"], quote=True)}">Source &amp; license</a>\n' if track.get("source_page") else "")
+        + "━━━━━━━━━━━━━━━━"
     )
 
 
@@ -1149,9 +1152,14 @@ async def vplay_command(client, message):
         try:
             matches = await db.find_videos(query)
         except Exception:
-            return await message.reply_text("Video library temporarily unavailable.")
+            matches = []
         if not matches:
-            return await message.reply_text("No registered video matches. Ask the owner to add an authorized video using /addvideo name, or reply to a video with /vplay.")
+            try:
+                matches = await cv.search(query)
+            except Exception:
+                return await message.reply_text("Online video catalogue unavailable. Try again or reply to an authorized video with /vplay.")
+        if not matches:
+            return await message.reply_text("No matching public-domain/CC0 music video under 20 MB. Try /vsearch or an owner-registered video.")
         return await _play_local_media(message, message.from_user, matches[0], False, force=force)
     if not media:
         return await message.reply_text("Use /vplay name for the registered video library, or reply to a video with /vplay or an audio file with /playfile.")
@@ -1179,17 +1187,24 @@ async def _play_local_media(message, user, entry, audio_mode=False, force=False)
         with tempfile.NamedTemporaryFile(prefix="zexxy-", suffix=".audio" if audio_mode else ".mp4", delete=False) as f:
             path = f.name
         async with _video_slots:
-            downloaded = await asyncio.wait_for(bot.download_media(entry["file_id"], file_name=path), timeout=90)
-        if not downloaded or not 0 < os.path.getsize(path) <= vl.MAX_BYTES:
-            return await message.reply_text("Media could not be prepared.")
-        seconds = entry["duration"]
+            if entry.get("source") == "commons":
+                await cv.download(entry, path)
+                seconds = await cv.probe(path)
+            else:
+                downloaded = await asyncio.wait_for(bot.download_media(entry["file_id"], file_name=path), timeout=90)
+                if not downloaded or not 0 < os.path.getsize(path) <= vl.MAX_BYTES:
+                    return await message.reply_text("Media could not be prepared.")
+                seconds = entry["duration"]
         track = {"id": entry["unique_id"], "title": entry["title"],
                  "duration": f"{seconds // 60}:{seconds % 60:02d}",
-                 "channel": "Telegram audio" if audio_mode else "Video library",
+                 "channel": "Telegram audio" if audio_mode else ("Wikimedia Commons · " + entry["license"] if entry.get("source") == "commons" else "Video library"),
+                 "source_page": entry.get("source_page"),
                  "mode": "local_audio" if audio_mode else "video",
                  "stream_url": path, "local_path": path, "video_chat_id": cid,
                  "requested_by_id": user.id, "requested_by": user.mention}
         await _start_playing(cid, track, message)
+    except cv.MediaError as exc:
+        await message.reply_text(str(exc))
     except Exception as exc:
         LOGGER.warning("Local media playback failed (%s)", type(exc).__name__)
         await message.reply_text("Media could not be started. Check the active group call and file.")
@@ -1232,15 +1247,23 @@ async def library_edit(client, message):
 async def video_search(client, message):
     if len(message.command) < 2 or not message.from_user:
         return await message.reply_text("Use /vsearch name to search registered videos.")
+    query = message.text.split(None, 1)[1][:100]
     try:
-        matches = await db.find_videos(message.text.split(None, 1)[1][:100])
+        matches = await db.find_videos(query)
     except Exception:
-        return await message.reply_text("Video library temporarily unavailable.")
+        matches = []
+    if len(matches) < 8:
+        try:
+            matches += await cv.search(query, limit=8-len(matches))
+        except Exception:
+            if not matches:
+                return await message.reply_text("Online video catalogue unavailable.")
     if not matches:
-        return await message.reply_text("No registered videos match.")
+        return await message.reply_text("No matching registered or public-domain music videos.")
     lines = ["<b>ZEXXY · VIDEO DISCOVERY</b>"]
     for i, entry in enumerate(matches, 1):
-        lines.append(f"{i}. {escape(entry['title'])}")
+        source = entry.get("license", "Registered")
+        lines.append(f"{i}. {escape(entry['title'][:100])} · {escape(source)}")
     markup = None
     if message.chat.type != "private":
         key = _video_choices.put(message.chat.id, message.from_user.id, matches)
@@ -1258,7 +1281,10 @@ async def video_pick(client, cq):
         _, key, idx = cq.data.split(":")
         entry = _video_choices.take(key, cid, cq.from_user.id, int(idx))
         # Re-read from Mongo so a deleted registration cannot be played through a stale button.
-        current = await db.get_video(entry["_id"]) if entry else None
+        if entry and entry.get("source") == "commons":
+            current = await cv.refresh(entry["pageid"])
+        else:
+            current = await db.get_video(entry["_id"]) if entry else None
     except Exception:
         current = None
     if not current:
@@ -1384,7 +1410,7 @@ async def health_command(client, message):
         return await sent.edit_text(f"ZEXXY · Online | response {int((time.monotonic()-start)*1000)} ms")
     state = runtime.snapshot()
     text = ("<b>ZEXXY MUSIX · STATUS</b>\n"
-            "Version: V3.3 DJ Studio\n"
+            "Version: V3.4 Video Discovery\n"
             f"Bot: {'ONLINE' if state['bot'] else 'STARTING'}\n"
             f"Playback: {'READY' if state['assistant'] else 'UNAVAILABLE'}\n"
             f"Uptime: {format_uptime(time.monotonic()-START_TIME)}")

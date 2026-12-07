@@ -99,3 +99,6 @@ Feature inspiration: [NoxxOP/ShrutixMusic](https://github.com/NoxxOP/ShrutixMusi
 - /playmode open/dj (or /djmode on/off), /playforce for admins/DJs replaces the current track without clearing queue. /vplayforce admin only, replaces catalogue audio with a registered or replied video; stop existing local media first.
 - /player refreshes controls without restarting audio. /activevc and /activev show aggregate local player state in owner DM.
 - Seek/speed, multi-assistant and third-party video acquisition remain unimplemented; existing engine and authorized library retained.
+
+### V3.4 Video Discovery
+- /vplay and /vplayforce search the owner library first, then Wikimedia Commons music video results marked public domain or CC0 only. /vsearch includes both sources. No API key required. Original-file limit 20 MB, actual duration up to 10 minutes, audio and video tracks required. Source/license link shown on the player. No YouTube retrieval; modern copyrighted songs may be unavailable. Network, FFmpeg and real VC integration still require live validation.

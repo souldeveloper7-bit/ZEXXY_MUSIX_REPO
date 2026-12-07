@@ -70,7 +70,7 @@ async def register_bot_commands():
                 BotCommand("playfile", "Reply to audio (admin)"),
                 BotCommand("replay", "Replay current track"),
                 BotCommand("settings", "Group studio settings"),
-                BotCommand("vplay", "Play registered video or reply (admin)"),
+                BotCommand("vplay", "Search music videos or reply (admin)"),
                 BotCommand("vsearch", "Search registered videos"),
                 BotCommand("history", "Recent group playback"),
                 BotCommand("djmode", "Admin-only requests on or off"),
