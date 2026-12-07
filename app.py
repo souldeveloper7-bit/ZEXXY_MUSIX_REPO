@@ -10,6 +10,7 @@ from pyrogram.types import BotCommand
 import config
 import db
 import botstate
+import runtime_state as runtime
 from clients import bot, assistant, call_py, LOGGER
 
 # Handlers register karne ke liye import karna zaroori hai
@@ -20,7 +21,7 @@ web = FastAPI()
 
 @web.get("/")
 async def root():
-    return {"status": "running"}
+    return {"status": "ready" if runtime.bot_ready and runtime.assistant_ready else "degraded", **runtime.snapshot()}
 
 
 def run_web():
@@ -64,6 +65,8 @@ async def register_bot_commands():
                 BotCommand("remove", "Remove queued track"),
                 BotCommand("nowplaying", "Current track"),
                 BotCommand("help", "Music studio commands"),
+                BotCommand("status", "Bot and playback readiness"),
+                BotCommand("ping", "Check bot response"),
                 BotCommand("search", "Browse music catalogue"),
                 BotCommand("loop", "Repeat current track"),
                 BotCommand("autoplay", "Toggle Auto DJ"),
@@ -84,75 +87,60 @@ async def register_bot_commands():
         LOGGER.warning(f"Bot commands set nahi ho paye: {e}")
 
 
-async def _run_once():
-    await bot.start()
-    LOGGER.info("✅ Bot started")
-
-    await assistant.start()
-    LOGGER.info("✅ Assistant started")
-
-    # IMPORTANT: assistant ke dialogs ek baar fetch kar lo taaki pyrogram
-    # har group/channel ka peer + access_hash cache kar le. Isके bina
-    # thodi der baad "ValueError: Peer id invalid: ..." aata hai jab
-    # bot change_stream/leave_group_call try karta hai kisi aise chat par
-    # jiska peer assistant ke local cache mein nahi hai.
+async def main():
+    keep_alive_task = None
     try:
-        async for _ in assistant.get_dialogs():
-            pass
-        LOGGER.info("✅ Assistant peers cached")
-    except Exception as e:
-        LOGGER.warning(f"Dialogs cache karne mein error: {e}")
-
-    await call_py.start()
-    LOGGER.info("✅ PyTgCalls started — ab bot music bajane ke liye taiyar hai")
-
-    # Owner ke /on /off se pichhli baar jo status set kiya tha, wahi load karo
-    try:
-        botstate.set_enabled(await db.get_bot_status())
-        LOGGER.info(f"✅ Bot status loaded: {'ON' if botstate.is_enabled() else 'OFF'}")
-    except Exception as e:
-        LOGGER.warning(f"Bot status load nahi ho paya, default ON rakh rahe hain: {e}")
-
-    await register_bot_commands()
-
-    if config.LOG_GROUP_ID:
+        await bot.start()
+        runtime.bot_ready = True
+        LOGGER.info("Bot started")
         try:
-            await bot.send_message(config.LOG_GROUP_ID, "✅ Bot restart ho gaya hai aur ab online hai.")
-        except Exception as e:
-            LOGGER.warning(f"Log group mein message nahi bhej paya: {e}")
-
-    keep_alive_task = asyncio.create_task(keep_alive())
-
-    try:
+            botstate.set_enabled(await db.get_bot_status())
+        except Exception:
+            LOGGER.warning("Could not load saved bot state")
+        await register_bot_commands()
+        try:
+            await assistant.start()
+            LOGGER.info("Assistant connected")
+            try:
+                async for _ in assistant.get_dialogs():
+                    pass
+            except Exception as exc:
+                if runtime.error_code(exc) != "UNAVAILABLE":
+                    raise
+                LOGGER.warning("Assistant dialog cache could not be refreshed")
+            await call_py.start()
+            runtime.assistant_ready = True
+            runtime.assistant_error = ""
+            LOGGER.info("Playback engine ready")
+        except Exception as exc:
+            runtime.fail_assistant(exc)
+            LOGGER.error("Playback unavailable: %s. Bot menus remain available.", runtime.assistant_error)
+            try:
+                if assistant.is_connected:
+                    await assistant.stop()
+            except Exception:
+                pass
+        if config.LOG_GROUP_ID:
+            try:
+                await bot.send_message(config.LOG_GROUP_ID,
+                    "ZEXXY Next Gen: bot online. Playback " +
+                    ("ready." if runtime.assistant_ready else "unavailable: " + runtime.assistant_error))
+            except Exception:
+                LOGGER.warning("Could not send startup notification")
+        keep_alive_task = asyncio.create_task(keep_alive())
         await idle()
     finally:
-        keep_alive_task.cancel()
-        try:
-            await bot.stop()
-        except Exception:
-            pass
-        try:
-            await assistant.stop()
-        except Exception:
-            pass
-        LOGGER.info("🛑 Bot stopped")
-
-
-async def main():
-    """
-    _run_once() ko wrap karta hai taaki koi bhi unexpected crash (network
-    drop, connection reset, etc.) permanently bot ko offline na kar de —
-    thodi der baad process khud ko restart kar leta hai, jab tak Render
-    khud process kill na kare.
-    """
-    while True:
-        try:
-            await _run_once()
-            break  # idle() sirf tabhi return karta hai jab process ko normally stop kiya jaaye
-        except Exception as e:
-            LOGGER.error(f"Bot crash ho gaya, 10 second mein restart kar raha hoon: {e}")
-            await asyncio.sleep(10)
-
+        runtime.bot_ready = False
+        runtime.assistant_ready = False
+        if keep_alive_task:
+            keep_alive_task.cancel()
+            await asyncio.gather(keep_alive_task, return_exceptions=True)
+        for client in (assistant, bot):
+            try:
+                if client.is_connected:
+                    await client.stop()
+            except Exception:
+                pass
 
 if __name__ == "__main__":
     threading.Thread(target=run_web, daemon=True).start()

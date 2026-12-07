@@ -129,6 +129,8 @@ def start_updater(chat_id: int, message, caption_fn, markup_fn, video_id: str, t
                         await message.edit_text(text, reply_markup=markup_fn(), disable_web_page_preview=True)
                     failures = 0
                 except Exception as e:
+                    if "MESSAGE_ID_INVALID" in str(e) or "MESSAGE_EDIT_TIME_EXPIRED" in str(e):
+                        return
                     if "MESSAGE_NOT_MODIFIED" in str(e):
                         pass
                     else:

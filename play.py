@@ -23,6 +23,7 @@ import db
 import music_queue as q
 import progress
 import botstate
+import runtime_state as runtime
 from clients import bot, assistant, call_py, LOGGER, START_TIME
 from youtube import search_track, get_stream_url, get_related_track, search_tracks
 from helpers import (
@@ -155,6 +156,8 @@ ASSISTANT_NOT_JOINED_TEXT = (
     f"👉 @{config.ASSISTANT_USERNAME} {smallcaps_title('ko group mein add karo, ya isse group join karwao')}.\n\n"
     f"{smallcaps_title('phir dobara')} `/play` {smallcaps_title('karo')}."
 )
+
+ASSISTANT_UNAVAILABLE_TEXT = "Playback engine unavailable. Owner: check /status and replace an invalid assistant session in Railway Variables."
 
 ASSISTANT_FLOOD_TEXT = (
     f"⏳ {smallcaps_title('telegram ne thodi der ke liye rate-limit laga diya hai, thodi der baad dobara try karo')}."
@@ -318,7 +321,7 @@ HELP_TEXT = (
     "/shuffle — shuffle queue\n"
     "/remove 2 — remove second queued track\n"
     "/nowplaying — current track\n"
-    "/help — show commands\n"
+    "/help — show commands · /status · /ping\n"
     "/search name — browse results\n"
     "/loop · /autoplay on/off · /move 3 1 · /clearqueue\n"
     "/sleep 30 · /sleep off · /favourites (private)\n\n"
@@ -450,6 +453,8 @@ async def added_to_group(client, message: Message):
 @bot.on_message(filters.command("play") & filters.group)
 @_serialized
 async def play_command(client, message: Message):
+    if not runtime.assistant_ready:
+        return await message.reply_text(ASSISTANT_UNAVAILABLE_TEXT)
     if not message.from_user:
         return await message.reply_text("Use your personal account to request music.")
     key = (message.chat.id, message.from_user.id)
@@ -473,6 +478,8 @@ async def play_command(client, message: Message):
     # VC join hi nahi ho paayega. Khud join karwane ki koshish yahin hoti hai.
     joined, reason = await ensure_assistant_in_chat(chat_id)
     if not joined:
+        if reason == "assistant_unavailable":
+            return await message.reply_text(ASSISTANT_UNAVAILABLE_TEXT)
         if reason == "flood_wait":
             return await message.reply_text(ASSISTANT_FLOOD_TEXT)
         return await message.reply_text(ASSISTANT_NOT_JOINED_TEXT)
@@ -1055,6 +1062,8 @@ async def queue_edit_command(client, message):
 @_serialized
 async def vplay_command(client, message):
     cid = message.chat.id
+    if not runtime.assistant_ready:
+        return await message.reply_text(ASSISTANT_UNAVAILABLE_TEXT)
     if not message.from_user or not await _is_group_admin(client, cid, message.from_user.id):
         return await message.reply_text(ADMIN_ONLY_TEXT)
     reply = message.reply_to_message
@@ -1074,7 +1083,7 @@ async def vplay_command(client, message):
     try:
         joined, reason = await ensure_assistant_in_chat(cid)
         if not joined:
-            return await message.reply_text(ASSISTANT_FLOOD_TEXT if reason == "flood_wait" else ASSISTANT_NOT_JOINED_TEXT)
+            return await message.reply_text(ASSISTANT_UNAVAILABLE_TEXT if reason == "assistant_unavailable" else ASSISTANT_FLOOD_TEXT if reason == "flood_wait" else ASSISTANT_NOT_JOINED_TEXT)
         with tempfile.NamedTemporaryFile(prefix="zexxy-", suffix=".mp4", delete=False) as f:
             path = f.name
         async with _video_slots:
@@ -1208,3 +1217,20 @@ async def favourites_command(client, message):
         await message.reply_text("\n".join(lines))
     except Exception:
         await message.reply_text("Library temporarily unavailable.")
+
+
+@bot.on_message(filters.command(["status", "ping"]))
+async def health_command(client, message):
+    if message.command[0].lower() == "ping":
+        start = time.monotonic()
+        sent = await message.reply_text("ZEXXY · checking response")
+        return await sent.edit_text(f"ZEXXY · Online | response {int((time.monotonic()-start)*1000)} ms")
+    state = runtime.snapshot()
+    text = ("<b>ZEXXY MUSIX · STATUS</b>\n"
+            "Version: V3 Next Gen\n"
+            f"Bot: {'ONLINE' if state['bot'] else 'STARTING'}\n"
+            f"Playback: {'READY' if state['assistant'] else 'UNAVAILABLE'}\n"
+            f"Uptime: {format_uptime(time.monotonic()-START_TIME)}")
+    if not state["assistant"]:
+        text += "\nAssistant: " + escape(state["assistant_error"])
+    await message.reply_text(text)

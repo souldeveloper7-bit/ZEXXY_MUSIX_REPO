@@ -75,3 +75,8 @@ This branch preserves the existing audio source and owner commands.
 - Save button stores up to 100 audio track IDs/titles privately; /favourites and /clearfavourites in DM. No audio files saved.
 - Use an authorized catalogue/stream source. This update does not add video search, arbitrary URL downloading or new media providers.
 - Tests: python -m compileall -q . && python -m unittest discover -s tests -v. Full Telegram and MongoDB integration tests are still required.
+
+### Runtime recovery
+- /status reports bot and assistant readiness; /ping checks bot response.
+- Invalid assistant sessions no longer cause endless bot-start retries or repeated group join calls. Generate a fresh session privately and use it on only one running server. Restart after replacing STRING_SESSION.
+- Docker builds run compileall and offline tests before the image can deploy. A successful build is not proof of live Telegram playback.
