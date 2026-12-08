@@ -7,6 +7,8 @@ import studio_utils as su
 import video_library as vl
 import commons_video as cv
 import dj_policy as policy
+from button_theme import inline_button
+from rich_ui import send_menu, send_chat_menu, edit_menu
 from functools import wraps
 from html import escape
 
@@ -236,20 +238,7 @@ async def _blocked_cb_while_off(client, cq: CallbackQuery):
 
 
 def _btn(text: str, *, style: str = None, **kwargs) -> InlineKeyboardButton:
-    """
-    InlineKeyboardButton banata hai. Telegram Bot API 9.4 (9 Feb 2026) ke
-    colored buttons (style="primary"/"success"/"danger") sirf tab dikhenge
-    jab tumhari pyrogram/kurigram/pyrofork library isko support karti ho —
-    agar nahi karti, to bina kisi error ke normal (colorless) button ban
-    jaata hai. Isse purana bot kabhi crash nahi hoga, aur library update
-    karne par colors khud-ba-khud aa jaayenge.
-    """
-    if style:
-        try:
-            return InlineKeyboardButton(text, style=style, **kwargs)
-        except TypeError:
-            pass
-    return InlineKeyboardButton(text, **kwargs)
+    return inline_button(text, style=style, **kwargs)
 
 
 def _controls_keyboard():
@@ -260,9 +249,9 @@ def _controls_keyboard():
         [_btn("↻ Replay", callback_data="m_replay"),
          _btn("☷ Queue", callback_data="m_queue"),
          _btn("⇄ Shuffle", callback_data="m_shuffle")],
-        [_btn("♡ Save", callback_data="m_save"), _btn("⟳ Loop", callback_data="m_loop")],
+        [_btn("♡ Save", callback_data="m_save", style="success"), _btn("⟳ Loop", callback_data="m_loop")],
         [_btn("■ Stop", callback_data="m_stop", style="danger"),
-         _btn("× Close", callback_data="m_close")]
+         _btn("× Close", callback_data="m_close", style="danger")]
     ])
 
 
@@ -320,10 +309,7 @@ async def _send_welcome(chat_id: int, text: str, reply_markup, media: dict = Non
             )
         except Exception as e:
             LOGGER.warning(f"Start media send fail, text fallback: {e}")
-    return await _safe_quote_send(
-        lambda t: bot.send_message(chat_id, t, reply_markup=reply_markup, disable_web_page_preview=True),
-        text,
-    )
+    return await send_chat_menu(chat_id, text, reply_markup)
 
 
 async def _edit_body(cq_message, text: str, reply_markup):
@@ -331,10 +317,7 @@ async def _edit_body(cq_message, text: str, reply_markup):
     if cq_message.photo or cq_message.video or cq_message.animation:
         await _safe_quote_send(lambda t: cq_message.edit_caption(t, reply_markup=reply_markup), text)
     else:
-        await _safe_quote_send(
-            lambda t: cq_message.edit_text(t, reply_markup=reply_markup, disable_web_page_preview=True),
-            text,
-        )
+        await edit_menu(cq_message, text, reply_markup)
 
 
 
@@ -405,7 +388,7 @@ def _group_start_text(bot_name: str) -> str:
 # ---------------------------------------------------------------------------
 @bot.on_message(filters.command("help"))
 async def help_command(client, message):
-    await message.reply_text(HELP_TEXT)
+    await send_menu(message, HELP_TEXT, _help_keyboard())
 
 
 @bot.on_message(filters.command("start"))
@@ -1272,7 +1255,7 @@ async def video_search(client, message):
     if message.chat.type != "private":
         key = _video_choices.put(message.chat.id, message.from_user.id, matches)
         markup = InlineKeyboardMarkup([[_btn(f"Video {i+1} · {entry['title'][:35]}", callback_data=f"vpick:{key}:{i}")] for i, entry in enumerate(matches)])
-    await message.reply_text("\n".join(lines), reply_markup=markup)
+    await send_menu(message, "\n".join(lines), markup)
 
 
 @bot.on_callback_query(filters.regex("^vpick:"))
@@ -1309,11 +1292,11 @@ async def search_command(client, message):
         lines.append(f"{i}. {escape(track['title'][:80])} · {escape(track['duration'])}")
     if message.chat.type == "private" or not message.from_user:
         lines.append("Use /play with the desired title in a group.")
-        return await message.reply_text("\n".join(lines))
+        return await send_menu(message, "\n".join(lines))
     token = _search_choices.put(message.chat.id, message.from_user.id, results)
     keyboard = InlineKeyboardMarkup([[_btn(f"Play {i+1} · {track['title'][:35]}", callback_data=f"pick:{token}:{i}")] for i, track in enumerate(results)])
     lines.append("Tap a result to request that song (search requester only).")
-    await message.reply_text("\n".join(lines), reply_markup=keyboard)
+    await send_menu(message, "\n".join(lines), keyboard)
 
 
 @bot.on_message(filters.command(["loop", "autoplay", "move", "clearqueue", "sleep"]) & filters.group)
