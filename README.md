@@ -105,7 +105,10 @@ Feature inspiration: [NoxxOP/ShrutixMusic](https://github.com/NoxxOP/ShrutixMusi
 
 
 ## Personal playlists and rich UI
-Use `/addplaylist song one,song two,song three` to save up to 15 catalogue tracks, `/playlist 123` in a group to play them, `/myplaylists` to list, and `/delplaylist 123` to delete. Codes are personal (100–999) and stored in MongoDB. No audio files are duplicated. Existing DJ and queue limits apply. Playlist cards use Bot API rich messages and colored buttons with a legacy fallback; current artwork controls remain unchanged. Playback depends on permitted media availability.
+Use `/addplaylist song one,song two,song three` to save catalogue tracks (100 per message, 1000 per playlist), `/playlist 123` in a group to play them, `/myplaylists` to list, and `/delplaylist 123` to delete. Codes are personal (100–999) and stored in MongoDB. No audio files are duplicated. Existing DJ and queue limits apply. Playlist cards use Bot API rich messages and colored buttons with a legacy fallback; current artwork controls remain unchanged. Playback depends on permitted media availability.
 
 ### Rich button theme
 All inline controls use Kurigram ButtonStyle enums (blue navigation, green play/save, red stop/close). Text welcome/help/discovery and playlist menus attempt native in-body rich buttons, with compatible inline fallbacks. Photo/video player and its live progress retain styled inline controls so media and callbacks remain compatible.
+
+### Large playlists
+`/appendplaylist 123 song four,song five` adds tracks to the same personal code. Maximum 1000 saved songs, 100 names per command subject to Telegram's message length. Atomic MongoDB updates enforce the cap. Playlist playback can queue up to 1000 upcoming metadata-only tracks; normal single-song requests retain their previous 30-track cap. Stream URLs are resolved as tracks play. Long playlist cards show a bounded preview. Existing saved playlists remain compatible.

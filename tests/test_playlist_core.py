@@ -1,5 +1,5 @@
 import unittest
-from playlist_core import parse_names, valid_code, clean_track, available_slots, save_playlist, get_playlist
+from playlist_core import parse_names, valid_code, clean_track, available_slots, save_playlist, get_playlist, append_playlist, preview_lines, MAX_TRACKS
 
 class Duplicate(Exception): pass
 class FakeCollection:
@@ -7,6 +7,11 @@ class FakeCollection:
     async def insert_one(self, doc):
         if doc["_id"] in self.docs: raise Duplicate()
         self.docs[doc["_id"]] = doc
+    async def update_one(self, query, update):
+        doc = self.docs.get(query["_id"])
+        ok = bool(doc and doc["owner"] == query["owner"] and len(doc["tracks"]) <= query["$expr"]["$lte"][1])
+        if ok: doc["tracks"].extend(update["$push"]["tracks"]["$each"])
+        return type("Result", (), {"modified_count": int(ok)})()
     async def find_one(self, query):
         doc = self.docs.get(query["_id"])
         return doc if doc and doc["owner"] == query["owner"] else None
@@ -14,15 +19,15 @@ class FakeCollection:
 class PlaylistTests(unittest.IsolatedAsyncioTestCase):
     def test_parse_and_bounds(self):
         self.assertEqual(parse_names("one, two,three"), ["one","two","three"])
-        for raw in ("", "a,,b", ",".join(["x"]*16), "x"*161):
+        for raw in ("", "a,,b", ",".join(["x"]*101), "x"*161):
             with self.assertRaises(ValueError): parse_names(raw)
     def test_codes(self):
         for x in ("100","999"): self.assertTrue(valid_code(x))
         for x in ("000","99","1000","abc","１２３",None): self.assertFalse(valid_code(x))
     def test_capacity(self):
-        self.assertEqual(available_slots(True, 28), 2)
-        self.assertEqual(available_slots(False, 0), 31)
-        self.assertEqual(available_slots(True, 30), 0)
+        self.assertEqual(available_slots(True, 998), 2)
+        self.assertEqual(available_slots(False, 0), 1001)
+        self.assertEqual(available_slots(True, 1000), 0)
     def test_metadata_only(self):
         t = clean_track({"id":"a","title":"one","stream_url":"https://example.org","duration":"3:00"})
         self.assertNotIn("stream_url", t)
@@ -34,3 +39,19 @@ class PlaylistTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(first, second)
         self.assertEqual([t["id"] for t in (await get_playlist(col, 1, first))["tracks"]], ["a","b"])
         self.assertIsNone(await get_playlist(col, 2, first))
+
+    async def test_large_playlist_and_atomic_append(self):
+        col = FakeCollection()
+        track = {"id":"a","title":"one","duration":"3:00"}
+        code = await save_playlist(col, 1, [track]*900, Duplicate)
+        self.assertFalse(await append_playlist(col, 2, code, [track]))
+        self.assertTrue(await append_playlist(col, 1, code, [track]*100))
+        self.assertFalse(await append_playlist(col, 1, code, [track]))
+        doc = await get_playlist(col, 1, code)
+        self.assertEqual(len(doc["tracks"]), MAX_TRACKS)
+        self.assertLess(len("\n".join(preview_lines(doc))), 4096)
+        self.assertGreaterEqual(available_slots(False, 0), len(doc["tracks"]))
+        with self.assertRaises(ValueError):
+            await save_playlist(col, 1, [track]*1001, Duplicate)
+    def test_45_song_command(self):
+        self.assertEqual(len(parse_names(",".join(["Song"]*45))), 45)

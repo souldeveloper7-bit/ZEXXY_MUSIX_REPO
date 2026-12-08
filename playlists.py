@@ -32,9 +32,7 @@ def args(message):
     return parts[1].strip() if len(parts) == 2 else ""
 
 def playlist_lines(doc):
-    return [f"Code: {doc['code']}  •  {len(doc['tracks'])} songs"] + [
-        f"{i}. {t['title']} · {t['duration']}" for i, t in enumerate(doc["tracks"], 1)] + [
-        f"Play in a group: /playlist {doc['code']}"]
+    return pc.preview_lines(doc)
 
 def buttons(code, in_group):
     rows = []
@@ -43,15 +41,31 @@ def buttons(code, in_group):
     rows.append([make_button("Copy code", copy=code, style="primary")])
     return rows
 
-@bot.on_message(filters.command("addplaylist"))
+@bot.on_message(filters.command(["addplaylist", "appendplaylist"]))
 async def add_playlist(client, message):
     if not message.from_user:
         return
+    uid = message.from_user.id
+    raw = args(message)
+    append = message.command[0].lower() == "appendplaylist"
+    code = None
     try:
-        names = pc.parse_names(args(message))
+        if append:
+            parts = raw.split(None, 1)
+            if len(parts) != 2 or not pc.valid_code(parts[0]):
+                raise ValueError("Use /appendplaylist 123 song one,song two")
+            code, raw = parts
+        names = pc.parse_names(raw)
+        if append:
+            existing = await pc.get_playlist(collection, uid, code)
+            if not existing:
+                return await message.reply_text("Playlist not found in your saved playlists.")
+            if len(existing["tracks"]) + len(names) > pc.MAX_TRACKS:
+                return await message.reply_text(f"Playlist limit is {pc.MAX_TRACKS} songs. Remaining: {pc.MAX_TRACKS - len(existing['tracks'])}.")
     except ValueError as exc:
         return await message.reply_text(str(exc) + "\nExample: /addplaylist song one,song two,song three")
-    uid = message.from_user.id
+    except Exception:
+        return await message.reply_text("Playlist storage unavailable.")
     if limited(_last_create, uid, 10):
         return await message.reply_text("Please wait a few seconds before creating another playlist.")
     if _creation_slots.locked():
@@ -61,18 +75,29 @@ async def add_playlist(client, message):
         async with _creation_slots:
             tracks = []
             missing = []
-            for name in names:
+            for index, name in enumerate(names, 1):
                 track = await search_track(name)
                 if not track:
                     missing.append(name)
                 else:
                     tracks.append(track)
+                if index % 10 == 0:
+                    try:
+                        await status.edit_text(f"Searching playlist tracks: {index}/{len(names)}")
+                    except Exception:
+                        pass
             if missing:
                 return await status.edit_text("Playlist not saved. No match for: " + ", ".join(missing)[:500])
-            code = await pc.save_playlist(collection, uid, tracks, DuplicateKeyError)
-        doc = {"code": code, "tracks": [pc.clean_track(t) for t in tracks]}
+            if append:
+                if not await pc.append_playlist(collection, uid, code, tracks):
+                    return await status.edit_text("Playlist was deleted or would exceed the 1000-song limit. No songs added.")
+            else:
+                code = await pc.save_playlist(collection, uid, tracks, DuplicateKeyError)
+            doc = await pc.get_playlist(collection, uid, code)
+        if not doc:
+            return await status.edit_text("Playlist no longer exists.")
         await status.edit_text("Playlist saved. Code: " + code)
-        await send_rich(message, "ZEXXY MUSIX · PLAYLIST CREATED", playlist_lines(doc), buttons(code, message.chat.type != "private"))
+        await send_rich(message, "ZEXXY MUSIX · PLAYLIST UPDATED" if append else "ZEXXY MUSIX · PLAYLIST CREATED", playlist_lines(doc), buttons(code, message.chat.type != "private"))
     except ValueError as exc:
         await status.edit_text(str(exc))
     except Exception:
@@ -123,7 +148,7 @@ async def play_saved(client, message, user, code):
         return await message.reply_text("Please wait a few seconds between requests.")
     tracks = [dict(t, requested_by=user.mention, requested_by_id=user.id, playlist_code=code) for t in doc["tracks"]]
     if not tracks or len(tracks) > pc.available_slots(q.is_playing(cid), len(q.get_queue(cid))):
-        return await message.reply_text("Not enough queue space for this playlist (30 upcoming tracks).")
+        return await message.reply_text("Not enough queue space for this playlist (1000 upcoming tracks). Clear the queue or try a smaller playlist.")
     if not q.is_playing(cid):
         joined, reason = await ensure_assistant_in_chat(cid)
         if not joined:
@@ -158,6 +183,8 @@ async def playlist_menu(client, cq):
     await cq.answer()
     await send_rich(cq.message, "ZEXXY MUSIX · PLAYLIST STUDIO", [
         "Create: /addplaylist song one,song two,song three",
+        "Add more: /appendplaylist 123 song four,song five",
+        "Up to 1000 songs per playlist; 100 names per message (Telegram text limit applies).",
         "Play: /playlist 123 (in a group with an active voice chat)",
         "Saved lists: /myplaylists", "Delete: /delplaylist 123",
         "Each code is personal. Only catalogue metadata is saved."])
