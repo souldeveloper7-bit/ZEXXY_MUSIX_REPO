@@ -71,7 +71,7 @@ def menu_parts(text):
     cleaned = re.sub(r"</?(?:b|i|code|blockquote)(?: expandable)?>", "", text)
     cleaned = unescape(cleaned).replace("**", "").replace("`", "")
     lines = [line for line in cleaned.splitlines() if line.strip() and line.strip() != "━━━━━━━━━━━━━━━━"]
-    return (lines[0], lines[1:]) if lines else ("ZEXXY MUSIX", [])
+    return (lines[0], lines[1:]) if lines else ("Ananya Music", [])
 
 async def send_menu(message, text, markup=None):
     heading, lines = menu_parts(text)

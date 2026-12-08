@@ -16,6 +16,7 @@ from clients import bot, assistant, call_py, LOGGER
 # Handlers register karne ke liye import karna zaroori hai
 import play  # noqa: F401
 import playlists  # noqa: F401
+from branding import sync_bot_name
 
 web = FastAPI()
 
@@ -112,7 +113,8 @@ async def main():
     try:
         await bot.start()
         runtime.bot_ready = True
-        LOGGER.info("Bot started")
+        LOGGER.info("Ananya Music bot started")
+        await sync_bot_name()
         try:
             botstate.set_enabled(await db.get_bot_status())
         except Exception:
@@ -143,7 +145,7 @@ async def main():
         if config.LOG_GROUP_ID:
             try:
                 await bot.send_message(config.LOG_GROUP_ID,
-                    "ZEXXY Next Gen: bot online. Playback " +
+                    "Ananya Music Next Gen: bot online. Playback " +
                     ("ready." if runtime.assistant_ready else "unavailable: " + runtime.assistant_error))
             except Exception:
                 LOGGER.warning("Could not send startup notification")

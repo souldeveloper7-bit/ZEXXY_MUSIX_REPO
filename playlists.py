@@ -97,7 +97,7 @@ async def add_playlist(client, message):
         if not doc:
             return await status.edit_text("Playlist no longer exists.")
         await status.edit_text("Playlist saved. Code: " + code)
-        await send_rich(message, "ZEXXY MUSIX · PLAYLIST UPDATED" if append else "ZEXXY MUSIX · PLAYLIST CREATED", playlist_lines(doc), buttons(code, message.chat.type != "private"))
+        await send_rich(message, "Ananya Music · PLAYLIST UPDATED" if append else "Ananya Music · PLAYLIST CREATED", playlist_lines(doc), buttons(code, message.chat.type != "private"))
     except ValueError as exc:
         await status.edit_text(str(exc))
     except Exception:
@@ -163,7 +163,7 @@ async def play_saved(client, message, user, code):
             return  # Existing player already reported failure; no orphan queue.
     for track in tracks:
         q.push(cid, track)
-    await send_rich(message, "ZEXXY MUSIX · PLAYLIST QUEUED",
+    await send_rich(message, "Ananya Music · PLAYLIST QUEUED",
                     [f"Playlist {code} · {len(doc['tracks'])} tracks", "Songs play in saved order, after any existing queue.",
                      f"Upcoming queue: {len(q.get_queue(cid))}"], [[make_button("Queue", callback="m_queue", style="primary")]])
 
@@ -181,7 +181,7 @@ async def playlist_button(client, cq):
 @bot.on_callback_query(filters.regex("^playlist_menu$"))
 async def playlist_menu(client, cq):
     await cq.answer()
-    await send_rich(cq.message, "ZEXXY MUSIX · PLAYLIST STUDIO", [
+    await send_rich(cq.message, "Ananya Music · PLAYLIST STUDIO", [
         "Create: /addplaylist song one,song two,song three",
         "Add more: /appendplaylist 123 song four,song five",
         "Up to 1000 songs per playlist; 100 names per message (Telegram text limit applies).",

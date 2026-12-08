@@ -8,7 +8,7 @@ import aiohttp
 from video_library import MAX_BYTES, MAX_SECONDS
 
 API = "https://commons.wikimedia.org/w/api.php"
-HEADERS = {"User-Agent": "ZexxyMusicVideo/3.4 (https://github.com/souldeveloper7-bit/ZEXXY_MUSIX_REPO)"}
+HEADERS = {"User-Agent": "AnanyaMusicVideo/3.7 (https://github.com/souldeveloper7-bit/ZEXXY_MUSIX_REPO)"}
 LICENSES = {"public domain", "cc0", "cc0 1.0"}
 MIMES = {"video/webm", "video/ogg", "application/ogg", "video/mp4"}
 _slots = asyncio.Semaphore(3)

@@ -37,15 +37,15 @@ try:
             raise AttributeError("chat_id")
 
         UpdateGroupCall.chat_id = property(_shim_chat_id)
-        logging.getLogger("MusicBot").info(
+        logging.getLogger("AnanyaMusic").info(
             "✅ UpdateGroupCall.chat_id compatibility shim applied"
         )
 except Exception as _shim_err:  # kabhi bhi patch fail ho to bot crash na ho
-    logging.getLogger("MusicBot").warning(
+    logging.getLogger("AnanyaMusic").warning(
         f"⚠️ UpdateGroupCall compatibility shim skip ho gaya: {_shim_err}"
     )
 
-LOGGER = logging.getLogger("MusicBot")
+LOGGER = logging.getLogger("AnanyaMusic")
 
 # Process shuru hone ka time — group start message mein uptime dikhane ke liye
 START_TIME = time.monotonic()

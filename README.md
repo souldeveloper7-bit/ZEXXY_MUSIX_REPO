@@ -1,4 +1,4 @@
-# Simple Telegram Music Bot (Flat Structure)
+# Ananya Music — Telegram Music Bot
 
 Saari files ek hi folder mein hain — koi subfolder nahi, isliye GitHub app se
 ek-ek karke upload karna aasan hai.
@@ -112,3 +112,6 @@ All inline controls use Kurigram ButtonStyle enums (blue navigation, green play/
 
 ### Large playlists
 `/appendplaylist 123 song four,song five` adds tracks to the same personal code. Maximum 1000 saved songs, 100 names per command subject to Telegram's message length. Atomic MongoDB updates enforce the cap. Playlist playback can queue up to 1000 upcoming metadata-only tracks; normal single-song requests retain their previous 30-track cap. Stream URLs are resolved as tracks play. Long playlist cards show a bounded preview. Existing saved playlists remain compatible.
+
+### Branding
+The bot display name and all user-facing menus use Ananya Music. Startup synchronizes the default Telegram profile name; the existing @username, GitHub repository and MongoDB database identifiers stay unchanged to preserve links and saved data.

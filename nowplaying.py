@@ -43,7 +43,7 @@ def render(base, title, duration):
         accent = (172, 133, 255)
     d = ImageDraw.Draw(canvas)
     d.rounded_rectangle((36, 36, 864, 444), radius=30, outline=accent, width=2)
-    d.text((64, 62), "ZEXXY / NEXT GEN", font=font(23, True), fill=accent)
+    d.text((64, 62), "Ananya Music / NEXT GEN", font=font(23, True), fill=accent)
     if base:
         art = ImageOps.fit(base, (278, 278))
         mask = Image.new("L", art.size, 0)
@@ -81,7 +81,7 @@ def render(base, title, duration):
         x=377+i*17
         d.rounded_rectangle((x,378-h//2,x+7,378+h//2), radius=3, fill=accent)
     buf=io.BytesIO()
-    buf.name="zexxy-now-playing.png"
+    buf.name="ananya-now-playing.png"
     canvas.save(buf, format="PNG")
     buf.seek(0)
     return buf

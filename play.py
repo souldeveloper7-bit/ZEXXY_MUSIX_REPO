@@ -81,7 +81,7 @@ def _stream(track):
 def _queue_text(chat_id):
     current = q.get_now_playing(chat_id)
     items = q.get_queue(chat_id)
-    lines = ["<b>ZEXXY · PLAY QUEUE</b>", ""]
+    lines = ["<b>Ananya Music · PLAY QUEUE</b>", ""]
     if current:
         lines.append("Now: " + escape(str(current.get("title", ""))[:100]))
     lines.append(f"Upcoming: {len(items)}")
@@ -322,7 +322,7 @@ async def _edit_body(cq_message, text: str, reply_markup):
 
 
 HELP_TEXT = (
-    "<b>ZEXXY MUSIX · COMMANDS</b>\n\n"
+    "<b>Ananya Music · COMMANDS</b>\n\n"
     "/vplay name — registered or public-domain music video (admin)\n"
     "/vsearch name — search both sources\n"
     "/vsearch name — search video library\n"
@@ -360,7 +360,7 @@ HELP_TEXT = (
 
 def _welcome_text(user_name: str, user_id: int, bot_name: str, bot_username: str) -> str:
     return (
-        "<b>ZEXXY MUSIX / NEXT GEN</b>\n"
+        "<b>Ananya Music / NEXT GEN</b>\n"
         "━━━━━━━━━━━━━━━━\n\n"
         f"Welcome, {escape(str(user_name))}.\n"
         "Your group. Your music.\n\n"
@@ -374,7 +374,7 @@ def _welcome_text(user_name: str, user_id: int, bot_name: str, bot_username: str
 
 def _group_start_text(bot_name: str) -> str:
     return (
-        "<b>ZEXXY MUSIX · GROUP STUDIO</b>\n"
+        "<b>Ananya Music · GROUP STUDIO</b>\n"
         "━━━━━━━━━━━━━━━━\n"
         "/play song name — audio\n"
         "/vplay — reply to an authorized video (admin)\n"
@@ -462,8 +462,8 @@ async def added_to_group(client, message: Message):
 
     await message.reply_text(
         f"🎉 ʜᴇʏ **{adder}**!\n\n"
-        f"ᴛʜᴀɴᴋ ʏᴏᴜ ғᴏʀ ᴀᴅᴅɪɴɢ **[{me.first_name}](https://t.me/{me.username})** ɪɴ {message.chat.title}.\n\n"
-        f"🎶 **{me.first_name}** ɪs ɴᴏᴡ ʀᴇᴀᴅʏ ᴛᴏ sᴛʀᴇᴀᴍ ᴍᴜsɪᴄ, ᴍᴀɴᴀɢᴇ ᴄʜᴀᴛs ᴀɴᴅ ᴅᴇʟɪᴠᴇʀ ᴛʜᴇ ʙᴇsᴛ ᴇxᴘᴇʀɪᴇɴᴄᴇ.",
+        f"ᴛʜᴀɴᴋ ʏᴏᴜ ғᴏʀ ᴀᴅᴅɪɴɢ **[Ananya Music](https://t.me/{me.username})** ɪɴ {message.chat.title}.\n\n"
+        f"🎶 **Ananya Music** ɪs ɴᴏᴡ ʀᴇᴀᴅʏ ᴛᴏ sᴛʀᴇᴀᴍ ᴍᴜsɪᴄ, ᴍᴀɴᴀɢᴇ ᴄʜᴀᴛs ᴀɴᴅ ᴅᴇʟɪᴠᴇʀ ᴛʜᴇ ʙᴇsᴛ ᴇxᴘᴇʀɪᴇɴᴄᴇ.",
         reply_markup=_start_keyboard(me.username),
         disable_web_page_preview=True,
     )
@@ -614,7 +614,7 @@ def _now_playing_caption(track: dict) -> str:
     artist = escape(str(track.get("channel") or "Local media")[:160])
     duration = escape(str(track.get("duration") or "Live"))
     return (
-        f"<b>ZEXXY MUSIX · {mode}</b>\n"
+        f"<b>Ananya Music · {mode}</b>\n"
         f"<b>{title}</b>\n"
         f"{artist}\n\n"
         f"Duration · {duration}\n"
@@ -1172,7 +1172,7 @@ async def _play_local_media(message, user, entry, audio_mode=False, force=False)
         joined, reason = await ensure_assistant_in_chat(cid)
         if not joined:
             return await message.reply_text(ASSISTANT_UNAVAILABLE_TEXT if reason == "assistant_unavailable" else ASSISTANT_FLOOD_TEXT if reason == "flood_wait" else ASSISTANT_NOT_JOINED_TEXT)
-        with tempfile.NamedTemporaryFile(prefix="zexxy-", suffix=".audio" if audio_mode else ".mp4", delete=False) as f:
+        with tempfile.NamedTemporaryFile(prefix="ananya-", suffix=".audio" if audio_mode else ".mp4", delete=False) as f:
             path = f.name
         async with _video_slots:
             if entry.get("source") == "commons":
@@ -1248,7 +1248,7 @@ async def video_search(client, message):
                 return await message.reply_text("Online video catalogue unavailable.")
     if not matches:
         return await message.reply_text("No matching registered or public-domain music videos.")
-    lines = ["<b>ZEXXY · VIDEO DISCOVERY</b>"]
+    lines = ["<b>Ananya Music · VIDEO DISCOVERY</b>"]
     for i, entry in enumerate(matches, 1):
         source = entry.get("license", "Registered")
         lines.append(f"{i}. {escape(entry['title'][:100])} · {escape(source)}")
@@ -1288,7 +1288,7 @@ async def search_command(client, message):
     results = await search_tracks(message.text.split(None, 1)[1][:160], 8)
     if not results:
         return await message.reply_text("No catalogue results.")
-    lines = ["<b>ZEXXY · DISCOVER</b>"]
+    lines = ["<b>Ananya Music · DISCOVER</b>"]
     for i, track in enumerate(results, 1):
         lines.append(f"{i}. {escape(track['title'][:80])} · {escape(track['duration'])}")
     if message.chat.type == "private" or not message.from_user:
@@ -1379,7 +1379,7 @@ async def favourites_command(client, message):
             await db.clear_favourites(message.from_user.id)
             return await message.reply_text("Your saved songs were deleted.")
         items = await db.get_favourites(message.from_user.id)
-        lines = ["<b>ZEXXY · MY LIBRARY</b>"]
+        lines = ["<b>Ananya Music · MY LIBRARY</b>"]
         for i, item in enumerate(items[:25], 1):
             lines.append(f"{i}. {escape(item['title'][:90])}")
         if not items:
@@ -1394,10 +1394,10 @@ async def favourites_command(client, message):
 async def health_command(client, message):
     if message.command[0].lower() == "ping":
         start = time.monotonic()
-        sent = await message.reply_text("ZEXXY · checking response")
-        return await sent.edit_text(f"ZEXXY · Online | response {int((time.monotonic()-start)*1000)} ms")
+        sent = await message.reply_text("Ananya Music · checking response")
+        return await sent.edit_text(f"Ananya Music · Online | response {int((time.monotonic()-start)*1000)} ms")
     state = runtime.snapshot()
-    text = ("<b>ZEXXY MUSIX · STATUS</b>\n"
+    text = ("<b>Ananya Music · STATUS</b>\n"
             "Version: V3.4 Video Discovery\n"
             f"Bot: {'ONLINE' if state['bot'] else 'STARTING'}\n"
             f"Playback: {'READY' if state['assistant'] else 'UNAVAILABLE'}\n"
@@ -1449,7 +1449,7 @@ async def replay_command(client, message):
 async def settings_command(client, message):
     cid = message.chat.id
     await message.reply_text(
-        "<b>ZEXXY · GROUP STUDIO</b>\n"
+        "<b>Ananya Music · GROUP STUDIO</b>\n"
         f"Autoplay: {'ON' if await db.get_autoplay(cid) else 'OFF'}\n"
         f"Loop: {'ON' if q.is_looping(cid) else 'OFF'}\n"
         f"DJ mode: {'ON' if await db.get_djmode(cid) else 'OFF'}\n"
@@ -1467,7 +1467,7 @@ async def stats_command(client, message):
         return await message.reply_text("Database unavailable.")
     state = q.counts()
     await message.reply_text(
-        "<b>ZEXXY · OWNER DASHBOARD</b>\n"
+        "<b>Ananya Music · OWNER DASHBOARD</b>\n"
         f"Registered users: {counts['users']}\n"
         f"Registered groups: {counts['groups']}\n"
         f"Active players: {state['playing']}\n"
@@ -1480,7 +1480,7 @@ async def stats_command(client, message):
 @bot.on_message(filters.command("history") & filters.group)
 async def history_command(client, message):
     items = list(reversed(_history.get(message.chat.id, [])))
-    lines = ["<b>ZEXXY · RECENT PLAYBACK</b>"]
+    lines = ["<b>Ananya Music · RECENT PLAYBACK</b>"]
     lines.extend(f"{i}. {'Video' if video else 'Audio'} · {escape(title)}" for i, (_, title, video) in enumerate(items, 1))
     await message.reply_text("\n".join(lines) if items else "No playback history in this process.")
 
@@ -1536,7 +1536,7 @@ async def auth_command(client, message):
 async def active_command(client, message):
     totals = q.active_counts()
     await message.reply_text(
-        "<b>ZEXXY · ACTIVE STREAMS</b>\n"
+        "<b>Ananya Music · ACTIVE STREAMS</b>\n"
         f"Audio: {totals['audio']}\nVideo: {totals['video']}\n"
         f"Paused: {totals['paused']}\nQueued: {q.counts()['queued']}\n"
         "Process-local player state; not a live Telegram call census."
