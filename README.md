@@ -102,3 +102,7 @@ Feature inspiration: [NoxxOP/ShrutixMusic](https://github.com/NoxxOP/ShrutixMusi
 
 ### V3.4 Video Discovery
 - /vplay and /vplayforce search the owner library first, then Wikimedia Commons music video results marked public domain or CC0 only. /vsearch includes both sources. No API key required. Original-file limit 20 MB, actual duration up to 10 minutes, audio and video tracks required. Source/license link shown on the player. No YouTube retrieval; modern copyrighted songs may be unavailable. Network, FFmpeg and real VC integration still require live validation.
+
+
+## Personal playlists and rich UI
+Use `/addplaylist song one,song two,song three` to save up to 15 catalogue tracks, `/playlist 123` in a group to play them, `/myplaylists` to list, and `/delplaylist 123` to delete. Codes are personal (100–999) and stored in MongoDB. No audio files are duplicated. Existing DJ and queue limits apply. Playlist cards use Bot API rich messages and colored buttons with a legacy fallback; current artwork controls remain unchanged. Playback depends on permitted media availability.

@@ -284,6 +284,7 @@ def _start_keyboard(bot_username: str):
                 _btn(f"📢 {smallcaps_title('channel')}", url=config.CHANNEL_URL, style="primary"),
                 _btn(f"❓ {smallcaps_title('help')}", callback_data="help_menu", style="primary"),
             ],
+            [_btn("🎵 Playlist Studio", callback_data="playlist_menu", style="success")],
         ]
     )
 
@@ -348,6 +349,9 @@ HELP_TEXT = (
     "/auth (reply) · /unauth (reply) · /authlist · /playmode\n"
     "/activevc · /activev (owner DM) · /player\n"
     "Owner DM: /addvideo name · /delvideo name\n"
+    "/addplaylist song one,song two — create a personal playlist\n"
+    "/playlist 123 — play saved playlist in a group\n"
+    "/myplaylists · /delplaylist 123\n"
     "/queue — upcoming songs\n"
     "/shuffle — shuffle queue\n"
     "/remove 2 — remove second queued track\n"

@@ -15,6 +15,7 @@ from clients import bot, assistant, call_py, LOGGER
 
 # Handlers register karne ke liye import karna zaroori hai
 import play  # noqa: F401
+import playlists  # noqa: F401
 
 web = FastAPI()
 
@@ -59,6 +60,10 @@ async def register_bot_commands():
             [
                 BotCommand("start", "Bot ko start karo"),
                 BotCommand("play", "Play audio"),
+                BotCommand("addplaylist", "Create playlist from comma-separated songs"),
+                BotCommand("playlist", "Play personal 3-digit playlist"),
+                BotCommand("myplaylists", "List saved playlists"),
+                BotCommand("delplaylist", "Delete playlist by code"),
                 BotCommand("playnext", "Priority request (admin or DJ)"),
                 BotCommand("playforce", "Replace current audio (admin or DJ)"),
                 BotCommand("vplayforce", "Replace catalogue audio with video (admin)"),
