@@ -1,7 +1,7 @@
 """Playlist commands; existing playback engine and DJ restrictions remain in force."""
 import asyncio
 import time
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, DocumentTooLarge, OperationFailure
 from pyrogram import filters
 from clients import bot, db as mongo, LOGGER
 import play as p
@@ -57,11 +57,9 @@ async def add_playlist(client, message):
             code, raw = parts
         names = pc.parse_names(raw)
         if append:
-            existing = await pc.get_playlist(collection, uid, code)
+            existing = await collection.find_one({"_id": f"{uid}:{code}", "owner": uid}, {"_id": 1})
             if not existing:
                 return await message.reply_text("Playlist not found in your saved playlists.")
-            if len(existing["tracks"]) + len(names) > pc.MAX_TRACKS:
-                return await message.reply_text(f"Playlist limit is {pc.MAX_TRACKS} songs. Remaining: {pc.MAX_TRACKS - len(existing['tracks'])}.")
     except ValueError as exc:
         return await message.reply_text(str(exc) + "\nExample: /addplaylist song one,song two,song three")
     except Exception:
@@ -90,7 +88,7 @@ async def add_playlist(client, message):
                 return await status.edit_text("Playlist not saved. No match for: " + ", ".join(missing)[:500])
             if append:
                 if not await pc.append_playlist(collection, uid, code, tracks):
-                    return await status.edit_text("Playlist was deleted or would exceed the 1000-song limit. No songs added.")
+                    return await status.edit_text("Playlist was deleted. No songs added.")
             else:
                 code = await pc.save_playlist(collection, uid, tracks, DuplicateKeyError)
             doc = await pc.get_playlist(collection, uid, code)
@@ -100,6 +98,14 @@ async def add_playlist(client, message):
         await send_rich(message, "Ananya Music · PLAYLIST UPDATED" if append else "Ananya Music · PLAYLIST CREATED", playlist_lines(doc), buttons(code, message.chat.type != "private"))
     except ValueError as exc:
         await status.edit_text(str(exc))
+    except DocumentTooLarge:
+        await status.edit_text("This playlist reached MongoDB's document storage limit. Existing songs are safe; create another playlist.")
+    except OperationFailure as exc:
+        if exc.code == 10334:
+            await status.edit_text("This playlist reached MongoDB's document storage limit. Existing songs are safe; create another playlist.")
+        else:
+            LOGGER.warning("Playlist database operation failed")
+            await status.edit_text("Playlist operation could not be completed. Check /myplaylists before retrying.")
     except Exception:
         LOGGER.warning("Playlist save or reply failed")
         await status.edit_text("Playlist operation could not be completed. Check /myplaylists before retrying.")
@@ -109,8 +115,11 @@ async def list_playlists(client, message):
     if not message.from_user:
         return
     try:
-        docs = [d async for d in collection.find({"owner": message.from_user.id}).sort("_id", 1).limit(30)]
-        lines = [f"{d['code']} · {len(d['tracks'])} tracks · {d['tracks'][0]['title'][:80]}" for d in docs]
+        docs = [d async for d in collection.aggregate([
+            {"$match":{"owner":message.from_user.id}}, {"$sort":{"_id":1}}, {"$limit":30},
+            {"$project":{"code":1,"count":{"$size":"$tracks"},"title":{"$arrayElemAt":["$tracks.title",0]}}}
+        ])]
+        lines = [f"{d['code']} · {d['count']} tracks · {str(d.get('title') or '')[:80]}" for d in docs]
         await send_rich(message, "YOUR PLAYLISTS", lines + ["Use /playlist CODE or /delplaylist CODE."] if lines else ["No saved playlists. Use /addplaylist song one,song two."])
     except Exception:
         await message.reply_text("Playlist storage unavailable.")
@@ -146,9 +155,11 @@ async def play_saved(client, message, user, code):
         return await message.reply_text("DJ mode is active. Only admins and authorized DJs can request tracks.")
     if limited(_last_play, (cid, user.id), 3):
         return await message.reply_text("Please wait a few seconds between requests.")
+    if not doc["tracks"]:
+        return await message.reply_text("This playlist is empty.")
+    if not pc.queue_can_accept(doc["tracks"]):
+        return await message.reply_text("Not enough available server RAM for this playlist right now. Clear some queued tracks or try a smaller playlist.")
     tracks = [dict(t, requested_by=user.mention, requested_by_id=user.id, playlist_code=code) for t in doc["tracks"]]
-    if not tracks or len(tracks) > pc.available_slots(q.is_playing(cid), len(q.get_queue(cid))):
-        return await message.reply_text("Not enough queue space for this playlist (1000 upcoming tracks). Clear the queue or try a smaller playlist.")
     if not q.is_playing(cid):
         joined, reason = await ensure_assistant_in_chat(cid)
         if not joined:
@@ -184,7 +195,7 @@ async def playlist_menu(client, cq):
     await send_rich(cq.message, "Ananya Music · PLAYLIST STUDIO", [
         "Create: /addplaylist song one,song two,song three",
         "Add more: /appendplaylist 123 song four,song five",
-        "Up to 1000 songs per playlist; 100 names per message (Telegram text limit applies).",
+        "No fixed song-count cap; storage and available RAM apply. 100 names per message.",
         "Play: /playlist 123 (in a group with an active voice chat)",
         "Saved lists: /myplaylists", "Delete: /delplaylist 123",
         "Each code is personal. Only catalogue metadata is saved."])
