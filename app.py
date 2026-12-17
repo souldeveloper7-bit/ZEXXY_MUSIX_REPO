@@ -62,7 +62,7 @@ async def register_bot_commands():
                 BotCommand("start", "Bot ko start karo"),
                 BotCommand("play", "Play audio"),
                 BotCommand("addplaylist", "Create playlist from comma-separated songs"),
-                BotCommand("appendplaylist", "Add songs to an existing playlist (up to 1000)"),
+                BotCommand("appendplaylist", "Add songs to an existing playlist"),
                 BotCommand("playlist", "Play personal 3-digit playlist"),
                 BotCommand("myplaylists", "List saved playlists"),
                 BotCommand("delplaylist", "Delete playlist by code"),
@@ -121,6 +121,10 @@ async def main():
             LOGGER.warning("Could not load saved bot state")
         await register_bot_commands()
         try:
+            # Render rolls out a replacement before stopping the old instance.
+            # Give the old Telegram assistant time to disconnect before using its session.
+            if config.RENDER_EXTERNAL_URL:
+                await asyncio.sleep(70)
             await assistant.start()
             LOGGER.info("Assistant connected")
             try:
