@@ -335,7 +335,7 @@ HELP_TEXT = (
     "Owner DM: /addvideo name · /delvideo name\n"
     "/addplaylist song one,song two — create a personal playlist\n"
     "/playlist 123 — play saved playlist in a group\n"
-    "/appendplaylist 123 song one,song two — add up to 1000 songs total\n"
+    "/appendplaylist 123 song one,song two — add more songs, no fixed song-count cap\n"
     "/myplaylists · /delplaylist 123\n"
     "/queue — upcoming songs\n"
     "/shuffle — shuffle queue\n"
