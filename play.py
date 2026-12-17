@@ -221,7 +221,7 @@ def _off_blocker(_, __, message: Message) -> bool:
 
 
 def _off_blocker_cb(_, __, cq: CallbackQuery) -> bool:
-    return not botstate.is_enabled()
+    return not botstate.is_enabled() and not (cq.data and cq.data.startswith("sysmon_") and _monitor_is_owner(cq))
 
 
 # group=-1 -> yeh handler sabse pehle chalta hai; OFF hone par isse aage kisi
@@ -255,7 +255,7 @@ def _controls_keyboard():
     ])
 
 
-def _start_keyboard(bot_username: str):
+def _start_keyboard(bot_username: str, owner_monitor: bool = False):
     return InlineKeyboardMarkup(
         [
             [
@@ -274,6 +274,7 @@ def _start_keyboard(bot_username: str):
                 _btn(f"❓ {smallcaps_title('help')}", callback_data="help_menu", style="primary"),
             ],
             [_btn("🎵 Playlist Studio", callback_data="playlist_menu", style="success")],
+            *([[_btn("📊 Live System", callback_data="sysmon_start", style="primary")]] if owner_monitor else []),
         ]
     )
 
@@ -340,7 +341,7 @@ HELP_TEXT = (
     "/shuffle — shuffle queue\n"
     "/remove 2 — remove second queued track\n"
     "/nowplaying — current track\n"
-    "/help — show commands · /status · /ping\n"
+    "/help — show commands · /status · /ping (owner DM)\n"
     "/search name — interactive song choices\n"
     "/playnext name — priority request (admin)\n"
     "/playfile — reply to audio (admin)\n"
@@ -413,7 +414,7 @@ async def start_cmd(client, message: Message):
         await _send_welcome(
             message.chat.id,
             _welcome_text(message.from_user.first_name, message.from_user.id, me.first_name, me.username),
-            _start_keyboard(me.username),
+            _start_keyboard(me.username, owner_monitor=_monitor_is_owner(message)),
             media,
         )
 
@@ -445,7 +446,7 @@ async def back_to_start_cb(client, cq: CallbackQuery):
         text = _group_start_text(me.first_name)
     else:
         text = _welcome_text(cq.from_user.first_name, cq.from_user.id, me.first_name, me.username)
-    await _edit_body(cq.message, text, _start_keyboard(me.username))
+    await _edit_body(cq.message, text, _start_keyboard(me.username, owner_monitor=_monitor_is_owner(cq)))
 
 
 # ---------------------------------------------------------------------------
@@ -1390,12 +1391,197 @@ async def favourites_command(client, message):
         await message.reply_text("Library temporarily unavailable.")
 
 
+# Owner-only bounded live monitor. Linux cgroup counters include ffmpeg children.
+_monitor_task = None
+_monitor_message = None
+
+def _monitor_read(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read(16384).strip()
+    except (OSError, ValueError):
+        return ""
+
+def _monitor_number(path):
+    try:
+        return int(_monitor_read(path))
+    except ValueError:
+        return None
+
+def _monitor_sample():
+    cpu = None
+    for line in _monitor_read("/sys/fs/cgroup/cpu.stat").splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[0] == "usage_usec":
+            try:
+                cpu = int(fields[1]) / 1e6
+            except ValueError:
+                pass
+    if cpu is None:
+        value = _monitor_number("/sys/fs/cgroup/cpuacct/cpuacct.usage")
+        if value is not None:
+            cpu = value / 1e9
+    quota = None
+    fields = _monitor_read("/sys/fs/cgroup/cpu.max").split()
+    try:
+        if len(fields) == 2 and fields[0] != "max":
+            quota = int(fields[0]) / int(fields[1])
+        else:
+            a = _monitor_number("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")
+            b = _monitor_number("/sys/fs/cgroup/cpu/cpu.cfs_period_us")
+            if a and b and a > 0:
+                quota = a / b
+    except (ValueError, ZeroDivisionError):
+        pass
+    ram = _monitor_number("/sys/fs/cgroup/memory.current")
+    limit = _monitor_number("/sys/fs/cgroup/memory.max")
+    if ram is None:
+        ram = _monitor_number("/sys/fs/cgroup/memory/memory.usage_in_bytes")
+        limit = _monitor_number("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+    if limit is not None and (limit <= 0 or limit >= 2**60):
+        limit = None
+    rx = tx = 0
+    interfaces = 0
+    for line in _monitor_read("/proc/self/net/dev").splitlines():
+        if ":" not in line:
+            continue
+        name, data = line.split(":", 1)
+        if name.strip() == "lo":
+            continue
+        parts = data.split()
+        try:
+            rx += int(parts[0])
+            tx += int(parts[8])
+            interfaces += 1
+        except (IndexError, ValueError):
+            pass
+    disk = None
+    try:
+        info = os.statvfs("/tmp")
+        disk = (info.f_blocks * info.f_frsize, info.f_bavail * info.f_frsize)
+    except OSError:
+        pass
+    return {"t":time.monotonic(), "cpu":cpu, "quota":quota, "ram":ram, "limit":limit,
+            "rx":rx if interfaces else None, "tx":tx if interfaces else None, "disk":disk}
+
+def _monitor_size(value):
+    if value is None:
+        return "N/A"
+    units = ["B", "KiB", "MiB", "GiB", "TiB"]
+    v = float(max(0, value))
+    for unit in units[:-1]:
+        if v < 1024:
+            return f"{v:.1f} {unit}"
+        v /= 1024
+    return f"{v:.1f} TiB"
+
+def _monitor_rate(now, old, key, elapsed):
+    if now[key] is None or old is None or old[key] is None or elapsed <= 0:
+        return "N/A"
+    delta = now[key] - old[key]
+    return _monitor_size(delta / elapsed) + "/s" if delta >= 0 else "N/A"
+
+def _monitor_text(now, prev, latency, remaining):
+    elapsed = now["t"] - prev["t"] if prev else 0
+    cpu = "Sampling…"
+    if prev and now["cpu"] is not None and prev["cpu"] is not None and elapsed > 0:
+        used = max(0, now["cpu"] - prev["cpu"]) / elapsed
+        cpu = f"{used:.3f} cores"
+        if now["quota"] and now["quota"] > 0:
+            cpu += f" · {100 * used / now['quota']:.1f}% quota"
+    elif now["cpu"] is None:
+        cpu = "N/A"
+    ram = _monitor_size(now["ram"])
+    if now["ram"] is not None and now["limit"]:
+        ram += f" / {_monitor_size(now['limit'])} · {100*now['ram']/now['limit']:.1f}%"
+    disk = "N/A"
+    if now["disk"]:
+        disk = f"{_monitor_size(now['disk'][1])} free / {_monitor_size(now['disk'][0])}"
+    counts = q.counts()
+    state = runtime.snapshot()
+    return (
+        "<b>ANANYA MUSIC · LIVE SYSTEM</b>\n"
+        "━━━━━━━━━━━━━━━━\n"
+        f"Bot: {'ONLINE' if state['bot'] else 'STARTING'}\n"
+        f"Playback: {'READY' if state['assistant'] else 'UNAVAILABLE'}\n"
+        f"Uptime: {format_uptime(time.monotonic()-START_TIME)}\n"
+        f"Ping: {latency} ms (Telegram message RTT)\n\n"
+        f"<b>CPU</b> {cpu}\n"
+        f"<b>RAM</b> {ram}\n"
+        f"<b>Disk</b> {disk}\n\n"
+        "<b>Container network</b>\n"
+        f"↓ {_monitor_rate(now,prev,'rx',elapsed)} · total {_monitor_size(now['rx'])}\n"
+        f"↑ {_monitor_rate(now,prev,'tx',elapsed)} · total {_monitor_size(now['tx'])}\n"
+        f"Players: {counts['playing']} · Queued: {counts['queued']}\n"
+        f"Updated: {time.strftime('%H:%M:%S UTC', time.gmtime())}\n"
+        f"Live: {remaining}s remaining · updates every 5s\n"
+        "Network totals are interface counters, not monthly billing usage."
+    )
+
+def _monitor_buttons(live=True):
+    return InlineKeyboardMarkup([[
+        _btn("↻ Restart live", callback_data="sysmon_start", style="success"),
+        _btn("■ Stop live", callback_data="sysmon_stop", style="danger")
+    ]] if live else [[_btn("▶ Start live", callback_data="sysmon_start", style="success")]])
+
+def _monitor_is_owner(event):
+    user = getattr(event, "from_user", None)
+    message = getattr(event, "message", None) or event
+    chat = getattr(message, "chat", None)
+    return bool(config.OWNER_ID and user and user.id == config.OWNER_ID and chat and chat.id == config.OWNER_ID)
+
+async def _monitor_loop(sent, latency):
+    global _monitor_task, _monitor_message
+    last = None
+    try:
+        for n in range(25):
+            sample = _monitor_sample()
+            await sent.edit_text(_monitor_text(sample, last, latency, 120-n*5),
+                                 reply_markup=_monitor_buttons(n < 24))
+            last = sample
+            if n < 24:
+                await asyncio.sleep(5)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        LOGGER.warning("Live monitor ended: %s", type(exc).__name__)
+    finally:
+        if _monitor_task is asyncio.current_task():
+            _monitor_task = None
+            _monitor_message = None
+
+async def _monitor_start(message):
+    global _monitor_task, _monitor_message
+    if _monitor_task and not _monitor_task.done():
+        _monitor_task.cancel()
+        await asyncio.gather(_monitor_task, return_exceptions=True)
+    start = time.monotonic()
+    sent = await message.reply_text("Ananya Music · sampling live system…")
+    latency = int((time.monotonic()-start)*1000)
+    _monitor_message = sent
+    _monitor_task = asyncio.create_task(_monitor_loop(sent, latency))
+
+@bot.on_callback_query(filters.regex("^sysmon_(start|stop)$"))
+async def system_monitor_callback(client, cq):
+    global _monitor_task, _monitor_message
+    if not _monitor_is_owner(cq):
+        return await cq.answer("Owner only. Open private chat.", show_alert=True)
+    if cq.data == "sysmon_start":
+        await cq.answer("Starting live monitor")
+        return await _monitor_start(cq.message)
+    if _monitor_task and _monitor_message and cq.message.id == _monitor_message.id:
+        _monitor_task.cancel()
+        await asyncio.gather(_monitor_task, return_exceptions=True)
+        await cq.message.edit_text("Ananya Music · Live monitor stopped.", reply_markup=_monitor_buttons(False))
+        return await cq.answer("Stopped")
+    await cq.answer("This monitor is no longer running.")
+
 @bot.on_message(filters.command(["status", "ping"]))
 async def health_command(client, message):
     if message.command[0].lower() == "ping":
-        start = time.monotonic()
-        sent = await message.reply_text("Ananya Music · checking response")
-        return await sent.edit_text(f"Ananya Music · Online | response {int((time.monotonic()-start)*1000)} ms")
+        if not _monitor_is_owner(message):
+            return await message.reply_text("Live system is owner-only in private chat.")
+        return await _monitor_start(message)
     state = runtime.snapshot()
     text = ("<b>Ananya Music · STATUS</b>\n"
             "Version: V3.4 Video Discovery\n"
